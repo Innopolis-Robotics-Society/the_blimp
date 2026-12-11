@@ -3,6 +3,7 @@
 #include "core/estimator/estimator.hpp"
 
 using blimp::estimator::Estimator;
+using blimp::estimator::GyroBiasCalibrator;
 using blimp::estimator::ImuSample;
 using blimp::estimator::Params;
 using blimp::estimator::State;
@@ -11,6 +12,18 @@ using blimp::estimator::UwbSample;
 namespace {
 
 constexpr float kG = 9.80665f;
+constexpr float kPi = 3.14159265358979323846f;
+
+// Детерминированный «шум» гиро для синтетики: LCG, значения в [-1, 1).
+// Псевдошум вместо std::random — воспроизводимый тест без зависимостей.
+struct Lcg {
+    uint32_t state = 0x2545F491U;
+    float next()
+    {
+        state = state * 1664525U + 1013904223U;
+        return static_cast<float>(state >> 8) * (1.0f / 8388608.0f) - 1.0f;
+    }
+};
 
 ImuSample make_imu(float gx, float gy, float gz, float ax = 0.0f, float ay = 0.0f, float az = 0.0f)
 {
@@ -172,11 +185,6 @@ TEST(velocity_estimate_converges_to_true)
     }
 }
 
-int main()
-{
-    return testfw::run_all();
-}
-
 TEST(gyro_bias_calibrator_averages_static_sample)
 {
     blimp::estimator::GyroBiasCalibrator cal;
@@ -234,4 +242,105 @@ TEST(gyro_bias_calibrator_requires_level_accel)
         CHECK(!cal.feed(imu, 0.01f));
     }
     CHECK(!cal.ready());
+}
+
+// Ключевой сценарий issue #13: синтетика со смещением гиро ~0.5 °/s и шумом.
+// До калибровки интегрированный yaw дрейфует на полный угол смещения; после
+// авто-калибровки на старте (борт стоит) дрейф заметно ниже.
+TEST(gyro_bias_calibration_reduces_yaw_drift)
+{
+    const float bias_z = 0.5f * kPi / 180.0f;  // «измеренные» 0.5 °/s в рад/с
+    const float noise_amp = 0.005f;            // рад/с — шум гиро (с запасом)
+    const float dt = 0.01f;                    // 100 Гц
+    const int kTicks = 6000;                   // 60 с статики
+
+    // «До»: чистое интегрирование гиро со смещением — yaw без калибровки.
+    Estimator est_before;
+    Lcg rng_before;
+    for (int i = 0; i < kTicks; ++i) {
+        ImuSample imu;
+        imu.gyro_rps[2] = bias_z + noise_amp * rng_before.next();
+        est_before.predict(imu, dt);
+    }
+    const float drift_before = est_before.state().attitude.yaw_rad;
+
+    // «После»: 2 с неподвижности на старте — калибровка, дальше вычитание
+    // bias (как в main.cpp: feed -> apply -> predict на каждом тике).
+    Estimator est_after;
+    GyroBiasCalibrator cal;
+    Lcg rng_after;
+    for (int i = 0; i < kTicks; ++i) {
+        ImuSample imu;
+        imu.gyro_rps[2] = bias_z + noise_amp * rng_after.next();
+        imu.accel_mps2[2] = kG;  // борт стоит
+        (void)cal.feed(imu, dt);
+        cal.apply(imu);
+        est_after.predict(imu, dt);
+    }
+    const float drift_after = est_after.state().attitude.yaw_rad;
+
+    CHECK(cal.ready());
+    // Явные значения до/после: «до» — дрейф смещения за 60 с (~0.52 рад ≈ 30°),
+    // «после» — остаток (окно калибровки + ошибка оценки bias).
+    CHECK_NEAR(drift_before, bias_z * 60.0f, 0.05);
+    CHECK_NEAR(drift_after, 0.0f, 0.06);
+    // «Заметно ниже» — минимум в 5 раз.
+    CHECK(drift_after < 0.2f * drift_before);
+}
+
+// Шум: усреднение по окну оценивает bias с ошибкой ~σ/sqrt(N) — шум не
+// «просачивается» в оценку смещения.
+TEST(gyro_bias_calibrator_averages_out_noise)
+{
+    GyroBiasCalibrator cal;
+    const float bias[3] = {0.008f, -0.004f, 0.012f};
+    const float noise_amp = 0.01f;  // амплитуда шума больше смещения
+    Lcg rng;
+    ImuSample imu;
+    imu.accel_mps2[2] = kG;  // борт стоит
+    bool done = false;
+    for (int i = 0; i < 250 && !done; ++i) {
+        for (int a = 0; a < 3; ++a) {
+            imu.gyro_rps[a] = bias[a] + noise_amp * rng.next();
+        }
+        done = cal.feed(imu, 0.01f);
+    }
+    CHECK(done);
+    // Допуск: амплитуда шума / sqrt(N) с большим запасом (детерминированный
+    // сигнал — не подгонка под одну реализацию).
+    for (int a = 0; a < 3; ++a) {
+        CHECK_NEAR(cal.bias_rps()[a], bias[a], 0.003);
+    }
+}
+
+// Короткое окно: неподвижность короче окна калибровки — bias не готов,
+// ничего не вычитаем (apply — no-op до готовности).
+TEST(gyro_bias_calibrator_short_window_gives_no_calibration)
+{
+    GyroBiasCalibrator cal;
+    ImuSample imu;
+    imu.gyro_rps[0] = 0.008f;
+    imu.gyro_rps[2] = 0.012f;
+    imu.accel_mps2[2] = kG;  // борт стоит
+    for (int i = 0; i < 100; ++i) {  // 1.0 с — короче окна (2 с)
+        CHECK(!cal.feed(imu, 0.01f));
+    }
+    CHECK(!cal.ready());
+    ImuSample probe = imu;
+    cal.apply(probe);
+    CHECK_NEAR(probe.gyro_rps[0], imu.gyro_rps[0], 0.0);  // вычитания нет
+    CHECK_NEAR(probe.gyro_rps[2], imu.gyro_rps[2], 0.0);
+
+    // Дальше борт едет: окно сбрасывается, калибровка не завершается вовсе.
+    ImuSample moving = imu;
+    moving.gyro_rps[2] = 1.0f;
+    for (int i = 0; i < 200; ++i) {
+        CHECK(!cal.feed(moving, 0.01f));
+    }
+    CHECK(!cal.ready());
+}
+
+int main()
+{
+    return testfw::run_all();
 }
