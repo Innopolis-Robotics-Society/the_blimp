@@ -3,14 +3,20 @@
 import _ctx  # noqa: F401
 import subprocess
 import sys
+import tempfile
 import unittest
+from pathlib import Path
 from unittest import mock
 
 import cli
+import db_params
 from _ctx import FLEET_DIR, FIXTURES
 
 SUBCOMMANDS = ["doctor", "discover", "flash", "ota", "reboot", "provision",
                "monitor", "link-test", "cmd"]
+
+# Тот же валидный секрет, что в test_db_params (43 символа Base64URL).
+VALID_SECRET = "Ys3QQOKCbzfUE5g6GMIn-5VKoQFLE1dHW-ng2xrU9ts"
 
 
 class TestHelpSmoke(unittest.TestCase):
@@ -55,7 +61,13 @@ class TestBuildSettings(unittest.TestCase):
         return out
 
     def test_defaults_with_secret(self):
-        settings = cli._build_settings(self._args())
+        # Файл секрета по умолчанию (tools/logs/espnow-secret.txt) в git не входит
+        # и в CI отсутствует — подменяем путь на временный файл того же формата.
+        with tempfile.TemporaryDirectory() as td:
+            secret_file = Path(td) / "espnow-secret.txt"
+            secret_file.write_text(VALID_SECRET + "\n")
+            with mock.patch.object(db_params, "DEFAULT_SECRET_FILE", secret_file):
+                settings = cli._build_settings(self._args())
         self.assertEqual(settings["esp32_mode"], 4)
         self.assertEqual(settings["proto"], 4)
         self.assertEqual(settings["baud"], 57600)
