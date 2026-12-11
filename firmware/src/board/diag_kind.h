@@ -2,7 +2,7 @@
 
 // Коды аварий диагностики — единый источник для всех потребителей:
 //   - stm32f7xx_it.c (код уходит в аргументе blimp_fault);
-//   - board_mamba_f722_app.cpp (blinks по kind, Error_Handler);
+//   - boot_diag.cpp (blinks по kind, Error_Handler);
 //   - tools/boot_test.sh (расшифровка кармана, словарь names — держать в синхроне!).
 //
 // Значения — обычные целые (без суффиксов), т.к. они же вставляются в
