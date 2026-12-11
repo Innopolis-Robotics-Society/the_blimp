@@ -74,6 +74,17 @@
   #console-out { min-height: 200px; }
   .cmdline { display: flex; gap: 8px; margin-bottom: 8px; }
   .cmdline input { flex: 1; font-family: Consolas, monospace; }
+  .mapwrap { background: #0d1117; border: 1px solid var(--line); border-radius: 6px;
+             margin-top: 10px; overflow: hidden; }
+  #fleet-svg { display: block; width: 100%; height: auto; }
+  .maplegend { display: flex; gap: 16px; flex-wrap: wrap; margin-top: 8px;
+               font-size: 12px; color: var(--muted); align-items: center; }
+  .maplegend .dot { display: inline-block; width: 10px; height: 10px;
+                    border-radius: 50%; margin-right: 5px; vertical-align: middle; }
+  textarea { background: var(--panel2); color: var(--text); border: 1px solid var(--line);
+             border-radius: 5px; padding: 6px 8px; width: 100%;
+             font: 12px/1.5 "Cascadia Mono", Consolas, monospace; }
+  textarea:focus { outline: none; border-color: var(--accent); }
 </style>
 </head>
 <body>
@@ -83,6 +94,7 @@
   <span id="status-note" class="muted"></span>
   <nav>
     <button data-tab="dashboard" class="active">Дашборд</button>
+    <button data-tab="map">Карта</button>
     <button data-tab="node">Узел</button>
     <button data-tab="monitor">Монитор</button>
     <button data-tab="linktest">Link test</button>
@@ -124,6 +136,63 @@
   <div class="panel">
     <h3>лог обновления</h3>
     <pre class="log" id="dash-log">—</pre>
+  </div>
+</section>
+
+<!-- ============================ Карта флота ============================ -->
+<section id="tab-map" class="tab">
+  <div class="panel">
+    <div class="row" style="justify-content: space-between">
+      <h2 style="margin:0">Карта зала</h2>
+      <div class="row">
+        <span id="fleet-note" class="muted">—</span>
+        <button class="act secondary" onclick="loadFleet()">Обновить</button>
+      </div>
+    </div>
+    <div class="mapwrap">
+      <svg id="fleet-svg" viewBox="0 0 1000 640" preserveAspectRatio="xMidYMid meet"></svg>
+    </div>
+    <div class="maplegend">
+      <span><span class="dot" style="background:var(--ok)"></span>жив</span>
+      <span><span class="dot" style="background:var(--warn)"></span>нет данных (последняя позиция)</span>
+      <span><span class="dot" style="background:var(--accent)"></span>якорь UWB</span>
+      <span><span class="dot" style="background:var(--accent)"></span>ACTIVE</span>
+      <span><span class="dot" style="background:var(--muted)"></span>STANDBY</span>
+      <span class="muted" id="fleet-scale">координаты: метры (x/y — плоскость зала, как LOCAL_POSITION_NED)</span>
+    </div>
+  </div>
+  <div class="panel">
+    <h3>Объекты</h3>
+    <table id="fleet-table">
+      <thead><tr>
+        <th>Аппарат</th><th>Статус</th><th>Роль</th><th>x, м</th><th>y, м</th>
+        <th>z, м</th><th>Возраст, с</th><th>Точек трека</th>
+      </tr></thead>
+      <tbody></tbody>
+    </table>
+    <div class="muted" id="fleet-empty" style="display:none">
+      объектов нет — позиции приходят из телеметрии (монитор) и API /api/fleet/position</div>
+  </div>
+  <div class="panel">
+    <h3>Конфигурация карты (зал / якоря UWB / треки)</h3>
+    <div class="row">
+      <div><label class="small">Зал: x min</label>
+        <input id="hall-xmin" type="number" step="0.1" size="7" placeholder="авто"></div>
+      <div><label class="small">x max</label>
+        <input id="hall-xmax" type="number" step="0.1" size="7" placeholder="авто"></div>
+      <div><label class="small">y min</label>
+        <input id="hall-ymin" type="number" step="0.1" size="7" placeholder="авто"></div>
+      <div><label class="small">y max</label>
+        <input id="hall-ymax" type="number" step="0.1" size="7" placeholder="авто"></div>
+      <div><label class="small">Точек на трек</label>
+        <input id="fleet-tlimit" type="number" min="1" max="10000" size="7"></div>
+      <button class="act" onclick="applyFleetConfig()">Применить</button>
+    </div>
+    <div class="field" style="margin-top:10px">
+      <label class="small">Якоря UWB (JSON: [{"id":"A1","x":0,"y":0,"z":2.4}])</label>
+      <textarea id="fleet-anchors" rows="4">[]</textarea>
+    </div>
+    <div class="muted" id="fleet-cfg-msg"></div>
   </div>
 </section>
 
@@ -284,6 +353,13 @@ function switchTab(name) {
   document.querySelectorAll("section.tab").forEach(
     (s) => s.classList.toggle("active", s.id === "tab-" + name));
   if (name === "monitor" && monTimer) renderMonitor();
+  if (name === "map") {
+    loadFleet();
+    if (!fleetTimer) fleetTimer = setInterval(loadFleet, 1000);
+  } else if (fleetTimer) {
+    clearInterval(fleetTimer);
+    fleetTimer = null;
+  }
 }
 
 // ---------------------------------------------------------------- статус/узлы
@@ -663,6 +739,206 @@ function renderLinkResult(result) {
     result.max_latency_ms + " мс)</span></p>";
 }
 
+// ---------------------------------------------------------------- карта флота
+
+let fleetTimer = null;
+let fleetCfgLoaded = false;
+const FLEET_COLORS = ["#4db2ff", "#c792ea", "#f78c6c", "#7fdbca", "#e0b64c"];
+
+async function loadFleet() {
+  try {
+    renderFleet(await api("/api/fleet"));
+  } catch (e) {
+    $("fleet-note").textContent = "ошибка: " + e.message;
+  }
+}
+
+// Границы вида: явный зал либо авто по содержимому (с запасом, минимум 4 м)
+function fleetView(f) {
+  let x0, x1, y0, y1;
+  if (f.hall) {
+    x0 = f.hall.x_min; x1 = f.hall.x_max;
+    y0 = f.hall.y_min; y1 = f.hall.y_max;
+  } else {
+    const pts = [];
+    (f.anchors || []).forEach((a) => pts.push([a.x, a.y]));
+    (f.vehicles || []).forEach(
+      (v) => (v.track || []).forEach((p) => pts.push([p.x, p.y])));
+    if (!pts.length) { x0 = 0; x1 = 10; y0 = 0; y1 = 10; }
+    else {
+      x0 = Math.min(...pts.map((p) => p[0])); x1 = Math.max(...pts.map((p) => p[0]));
+      y0 = Math.min(...pts.map((p) => p[1])); y1 = Math.max(...pts.map((p) => p[1]));
+    }
+    const mx = Math.max((x1 - x0) * 0.1, 1), my = Math.max((y1 - y0) * 0.1, 1);
+    x0 -= mx; x1 += mx; y0 -= my; y1 += my;
+    if (x1 - x0 < 4) { const c = (x0 + x1) / 2; x0 = c - 2; x1 = c + 2; }
+    if (y1 - y0 < 4) { const c = (y0 + y1) / 2; y0 = c - 2; y1 = c + 2; }
+  }
+  const W = 1000, H = 640, pad = 42;
+  const s = Math.min((W - 2 * pad) / (x1 - x0), (H - 2 * pad) / (y1 - y0));
+  const cx = (x0 + x1) / 2, cy = (y0 + y1) / 2;
+  return {
+    x0, x1, y0, y1, s, W, H,
+    toX: (x) => W / 2 + (x - cx) * s,
+    toY: (y) => H / 2 - (y - cy) * s,
+  };
+}
+
+function gridStep(span) {
+  for (const step of [0.5, 1, 2, 5, 10, 20, 50, 100]) {
+    if (span / step <= 24) return step;
+  }
+  return 200;
+}
+
+function renderFleet(f) {
+  const v = fleetView(f);
+  const parts = [];
+  const stroke = (x1, y1, x2, y2, color) =>
+    parts.push('<line x1="' + x1 + '" y1="' + y1 + '" x2="' + x2 +
+               '" y2="' + y2 + '" stroke="' + color + '" stroke-width="1"/>');
+  parts.push('<rect x="0" y="0" width="' + v.W + '" height="' + v.H +
+             '" fill="#0d1117"/>');
+
+  // сетка в метрах + подписи осей
+  const step = gridStep(Math.max(v.x1 - v.x0, v.y1 - v.y0));
+  for (let x = Math.ceil(v.x0 / step) * step; x <= v.x1; x += step) {
+    stroke(v.toX(x), 0, v.toX(x), v.H, "#2d3846");
+    parts.push('<text x="' + (v.toX(x) + 3) + '" y="' + (v.H - 8) +
+               '" fill="#8fa1b3" font-size="11">' + x + "</text>");
+  }
+  for (let y = Math.ceil(v.y0 / step) * step; y <= v.y1; y += step) {
+    stroke(0, v.toY(y), v.W, v.toY(y), "#2d3846");
+    parts.push('<text x="6" y="' + (v.toY(y) - 3) +
+               '" fill="#8fa1b3" font-size="11">' + y + "</text>");
+  }
+  parts.push('<text x="' + (v.W - 64) + '" y="' + (v.H - 8) +
+             '" fill="#8fa1b3" font-size="12">x, м →</text>');
+  parts.push('<text x="6" y="18" fill="#8fa1b3" font-size="12">↑ y, м</text>');
+  $("fleet-scale").textContent = "координаты: метры (x/y — плоскость зала), сетка " +
+    step + " м";
+
+  // границы зала (если заданы)
+  if (f.hall) {
+    parts.push('<rect x="' + v.toX(f.hall.x_min) + '" y="' + v.toY(f.hall.y_max) +
+               '" width="' + ((f.hall.x_max - f.hall.x_min) * v.s) +
+               '" height="' + ((f.hall.y_max - f.hall.y_min) * v.s) +
+               '" fill="none" stroke="#4db2ff" stroke-dasharray="6 4" stroke-width="2"/>');
+  }
+
+  // якоря UWB (ромб + подпись)
+  (f.anchors || []).forEach((a) => {
+    const x = v.toX(a.x), y = v.toY(a.y);
+    parts.push('<path d="M' + x + " " + (y - 10) + "L" + (x + 10) + " " + y +
+               "L" + x + " " + (y + 10) + "L" + (x - 10) + " " + y + 'Z"' +
+               ' fill="#4db2ff" stroke="#0d1117" stroke-width="1"' +
+               '><title>якорь ' + esc(a.id) + " (" + a.x + ", " + a.y +
+               ", " + a.z + ") м</title></path>");
+    parts.push('<text x="' + (x + 12) + '" y="' + (y - 8) +
+               '" fill="#4db2ff" font-size="11">' + esc(a.id) + "</text>");
+  });
+
+  // треки + аппараты
+  const vehicles = f.vehicles || [];
+  vehicles.forEach((veh, i) => {
+    const color = FLEET_COLORS[i % FLEET_COLORS.length];
+    const track = veh.track || [];
+    if (track.length > 1) {
+      parts.push('<polyline points="' +
+                 track.map((p) => v.toX(p.x) + "," + v.toY(p.y)).join(" ") +
+                 '" fill="none" stroke="' + color +
+                 '" stroke-width="2" stroke-opacity="0.75"/>');
+    }
+    if (veh.x == null) return;
+    const x = v.toX(veh.x), y = v.toY(veh.y);
+    const fill = veh.status === "alive" ? "#46c98a" : "#e0b64c";
+    parts.push('<circle cx="' + x + '" cy="' + y + '" r="7" fill="' + fill +
+               '" stroke="#0d1117" stroke-width="2"' +
+               '><title>' + esc(veh.name) + " (" + veh.x + ", " + veh.y +
+               ", " + veh.z + ") м</title></circle>");
+    const role = veh.role === "ACTIVE" ? " ACTIVE" :
+                 veh.role === "STANDBY" ? " STANDBY" : "";
+    parts.push('<text x="' + (x + 10) + '" y="' + (y + 4) + '" fill="' +
+               (veh.role === "ACTIVE" ? "#4db2ff" : "#dbe4ee") +
+               '" font-size="12" font-weight="' +
+               (veh.role === "ACTIVE" ? "600" : "400") + '">' +
+               esc(veh.name + role) + "</text>");
+  });
+  $("fleet-svg").innerHTML = parts.join("");
+
+  // таблица объектов: статус/роль/координаты/трек
+  $("fleet-empty").style.display = vehicles.length ? "none" : "block";
+  document.querySelector("#fleet-table tbody").innerHTML = vehicles.map((veh) =>
+    "<tr><td><b>" + esc(veh.name) + "</b></td>" +
+    "<td>" + (veh.status === "alive"
+      ? '<span class="pill up">жив</span>'
+      : '<span class="pill down">нет данных</span>') + "</td>" +
+    '<td><select onchange="setFleetRole(\'' + esc(veh.name) + "', this.value)\">" +
+      '<option value=""' + (veh.role ? "" : " selected") + ">— (нет данных)</option>" +
+      '<option value="ACTIVE"' + (veh.role === "ACTIVE" ? " selected" : "") +
+        ">ACTIVE</option>" +
+      '<option value="STANDBY"' + (veh.role === "STANDBY" ? " selected" : "") +
+        ">STANDBY</option></select></td>" +
+    "<td>" + esc(veh.x ?? "—") + "</td><td>" + esc(veh.y ?? "—") +
+    "</td><td>" + esc(veh.z ?? "—") + "</td>" +
+    "<td>" + esc(veh.age ?? "—") + "</td><td>" +
+    (veh.track || []).length + "</td></tr>").join("");
+
+  // поля конфигурации — заполняются один раз (не затирают ввод оператора)
+  if (!fleetCfgLoaded) {
+    $("fleet-anchors").value = JSON.stringify(f.anchors || []);
+    $("fleet-tlimit").value = f.track_limit;
+    if (f.hall) {
+      $("hall-xmin").value = f.hall.x_min;
+      $("hall-xmax").value = f.hall.x_max;
+      $("hall-ymin").value = f.hall.y_min;
+      $("hall-ymax").value = f.hall.y_max;
+    }
+    fleetCfgLoaded = true;
+  }
+}
+
+async function setFleetRole(name, role) {
+  try {
+    renderFleet(await api("/api/fleet/role", {target: name, role: role || null}));
+  } catch (e) {
+    $("fleet-note").textContent = "ошибка: " + e.message;
+  }
+}
+
+async function applyFleetConfig() {
+  const msg = $("fleet-cfg-msg");
+  const num = (id) => {
+    const s = $(id).value.trim();
+    return s === "" ? null : Number(s);
+  };
+  const cfg = {};
+  const corners = [num("hall-xmin"), num("hall-xmax"),
+                   num("hall-ymin"), num("hall-ymax")];
+  if (corners.some((n) => n !== null)) {
+    if (corners.some((n) => n === null)) {
+      msg.textContent = "зал: заполните все четыре поля или оставьте пустыми (авто)";
+      return;
+    }
+    cfg.hall = {x_min: corners[0], x_max: corners[1],
+                y_min: corners[2], y_max: corners[3]};
+  }
+  const tlimit = num("fleet-tlimit");
+  if (tlimit !== null) cfg.track_limit = tlimit;
+  try {
+    cfg.anchors = JSON.parse($("fleet-anchors").value.trim() || "[]");
+  } catch (e) {
+    msg.textContent = "якоря: не JSON — " + e.message;
+    return;
+  }
+  try {
+    renderFleet(await api("/api/fleet/config", cfg));
+    msg.textContent = "применено";
+  } catch (e) {
+    msg.textContent = "ошибка: " + e.message;
+  }
+}
+
 // ---------------------------------------------------------------- консоль
 
 function consoleQuick(cmd) {
@@ -692,6 +968,7 @@ async function runConsole() {
   await loadStatus();
   await loadNodes();
   try { await loadNodeDetail(); } catch (e) { /* узлов пока нет */ }
+  loadFleet();
 })();
 </script>
 </body>
