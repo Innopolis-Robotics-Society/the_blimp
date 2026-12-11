@@ -37,6 +37,7 @@ import provision as provision_mod
 import rawcmd
 import safeio
 from esptool_client import ChipInfo, Esptool
+from web import fleetmap
 
 
 class BackendError(Exception):
@@ -268,6 +269,7 @@ class _MonitorHandle:
         self.error = ""
         self.thread: threading.Thread | None = None
         self.ser = None
+        self.fleet_tb: int | None = None  # dedup трека карты по time_boot_ms
 
     def state(self) -> dict:
         out = {"running": not self.stop.is_set(),
@@ -281,6 +283,7 @@ class Backend:
 
     def __init__(self) -> None:
         self.jobs = JobRunner()
+        self.fleet = fleetmap.FleetMap()
         self._monitor: _MonitorHandle | None = None
         self._mon_lock = threading.Lock()
         self._refreshed_at: float | None = None
@@ -356,6 +359,67 @@ class Backend:
 
     def _monitor_close(self, handle: _MonitorHandle) -> None:  # pragma: no cover
         raise NotImplementedError
+
+    # -- карта флота (общая обвязка; источник позиций — бэкенд/телеметрия)
+
+    def fleet_state(self) -> dict:
+        """Снимок карты флота: якоря UWB, треки, статусы/роли (метры)."""
+        self._fleet_feed()
+        return self.fleet.snapshot()
+
+    def fleet_configure(self, cfg: dict) -> None:
+        """Настройки карты (по ключам): hall | anchors | track_limit."""
+        try:
+            for key, value in cfg.items():
+                if key == "hall":
+                    self.fleet.set_hall(value)
+                elif key == "anchors":
+                    self.fleet.set_anchors(value)
+                elif key == "track_limit":
+                    self.fleet.set_track_limit(value)
+                else:
+                    raise BackendError(
+                        f"неизвестное поле {key!r} (hall | anchors | track_limit)")
+        except fleetmap.FleetMapError as e:
+            raise BackendError(str(e)) from e
+
+    def fleet_role(self, target: str, role) -> None:
+        """Назначить роль аппарату: ACTIVE | STANDBY | null («нет данных»)."""
+        if not target:
+            raise BackendError("не указан аппарат")
+        try:
+            self.fleet.set_role(target, role)
+        except fleetmap.FleetMapError as e:
+            raise BackendError(str(e)) from e
+
+    def fleet_report(self, target: str, x, y, z=0.0) -> None:
+        """Позиция аппарата извне (мост/сим-feed) — минимальный адаптер приёма."""
+        try:
+            self.fleet.report(target, x, y, z)
+        except fleetmap.FleetMapError as e:
+            raise BackendError(str(e)) from e
+
+    def _fleet_feed(self) -> None:
+        """Подкачка позиций в карту перед снимком (по умолчанию — не нужна)."""
+        pass
+
+    def _fleet_note(self, handle: _MonitorHandle) -> None:
+        """Адаптер телеметрии -> карта: LOCAL_POSITION_NED -> позиция аппарата.
+
+        Один трек-такт на кадр (dedup по time_boot_ms) — трек повторяет эфир.
+        Плохие значения с провода (NaN и т.п.) молча отбрасываются.
+        """
+        tel = handle.stats.telemetry.get("LOCAL_POSITION_NED")
+        if not tel:
+            return
+        tb = tel.get("time_boot_ms")
+        if tb is None or tb == handle.fleet_tb:
+            return
+        handle.fleet_tb = tb
+        try:
+            self.fleet.report(handle.target, tel["x"], tel["y"], tel["z"])
+        except fleetmap.FleetMapError:
+            pass
 
 
 # ---------------------------------------------------------------- реальный бэкенд
@@ -617,6 +681,7 @@ class RealBackend(Backend):
                 data = handle.ser.read(256)
                 if data:
                     handle.stats.feed(data)
+                    self._fleet_note(handle)
         except Exception as e:  # noqa: BLE001 — ошибка в состоянии монитора
             handle.error = str(e)
 
@@ -651,10 +716,21 @@ class FakeBackend(Backend):
         "air2": ("/dev/ttyACM2", 4, 4, 115200),
     }
 
+    #: синтетические траектории аппаратов на карте: t (с) -> (x, y, z) метры
+    _FLEET_MOTION = {
+        "air1": lambda t: (5.0 + 4.0 * math.cos(t / 6.0),
+                           5.0 + 4.0 * math.sin(t / 6.0),
+                           -2.0 - 0.5 * math.sin(t / 11.0)),
+        "air2": lambda t: (3.0 + 6.0 * math.sin(t / 9.0),
+                           9.0 + 3.0 * math.cos(t / 13.0),
+                           -1.5 - 0.3 * math.cos(t / 7.0)),
+    }
+
     def __init__(self, step_delay: float = 0.25):
         super().__init__()
         self.step_delay = step_delay
         self._started = time.time()
+        self._fleet_t0 = time.monotonic()
 
     # -- узлы
 
@@ -899,6 +975,7 @@ class FakeBackend(Backend):
                     self._fake_crsf_rc(seq),
                 ])
                 handle.stats.feed(chunk)
+                self._fleet_note(handle)
                 handle.stop.wait(0.2)
         except Exception as e:  # noqa: BLE001 — ошибка в состоянии монитора
             handle.error = str(e)
@@ -918,3 +995,12 @@ class FakeBackend(Backend):
 
     def _monitor_close(self, handle: _MonitorHandle) -> None:
         pass
+
+    # -- карта флота (синтетическая динамика — «живая карта» без железа)
+
+    def _fleet_feed(self) -> None:
+        """Траектории air1/air2 по текущему времени — растущие треки без железа."""
+        t = time.monotonic() - self._fleet_t0
+        for name, motion in self._FLEET_MOTION.items():
+            x, y, z = motion(t)
+            self.fleet.report(name, x, y, z)

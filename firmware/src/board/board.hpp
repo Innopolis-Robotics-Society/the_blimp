@@ -1,6 +1,20 @@
 #pragma once
 
+// Board Support: Mamba F722 APP (STM32F722) — публичный API board-слоя
+// (для main.cpp и драйверов). Реализация разложена на модули (src/board/):
+//   board/clocks.*     — тактирование (PLL/HSE, «чистый» HSI-старт)
+//   board/pins.*       — пины периферии (UART/SPI/DShot/GPIO)
+//   board/usb_pins.*   — пины USB OTG FS
+//   board/dfu.*        — переход в ROM-bootloader (USB DFU)
+//   board/led.*        — LED-индикация
+//   board/watchdog.*   — сторожевой таймер IWDG
+//   board/boot_diag.*  — стартовая диагностика, карман аварий
+
 #include <cstdint>
+
+#include "board/led.hpp"
+#include "board/pins.hpp"
+#include "board/watchdog.hpp"
 
 namespace blimp::board {
 
@@ -20,31 +34,11 @@ void init();
 // dfu-util (см. tools/flash.sh).
 [[noreturn]] void reboot_to_bootloader();
 
-// Диагностическая индикация LED0 (PC15): моргает count раз — видно, на какой
-// стадии инициализации находится или упала прошивка.
-void led_blink(uint32_t count);
-
-// Пины SPI IMU (SCK/MISO/MOSI — AF, CS — GPIO выход) по blimp_config.h.
-void imu_spi_pins_init();
-
-// Пины моторов (DShot ×4, GPIO выход, HIGH speed) по blimp_config.h.
-void dshot_pins_init();
-
-// Перекинуть состояние LED0 (heartbeat в основном цикле).
-void led_toggle();
-
-// Установить состояние LED0 (индикатор арма: горит = вооружён).
-void led_set(bool on);
-
 // Маркер стадии выполнения (диагностика зависаний): пишется в .noinit,
 // после сброса по IWDG попадает в scratch-сектор flash (см. boot_test.sh).
 // Коды: 10 — цикл стартует, 11 — начало итерации, 12 — перед телеметрией,
 // 13 — после radio write, 14 — итерация завершена.
 void diag_stage(uint32_t stage);
-
-// Покормить сторожевой таймер IWDG (только после ПОЛНОЙ итерации цикла:
-// зависание в любой точке -> сброс -> аварийный выход в DFU).
-void watchdog_kick();
 
 // Диагностика USB-стека (.noinit; заполняется драйвером usb_cdc_stm32):
 //   [0] магия 0x55534201 (пишется в UsbCdc::init — без неё данные мусор)

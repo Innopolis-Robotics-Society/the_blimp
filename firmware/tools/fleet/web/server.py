@@ -14,6 +14,13 @@ JSON API (тела запросов/ответов — JSON; ошибки: {"ok"
   GET  /api/monitor/state      — снимок: счётчики MAVLink/CRSF, LQ, телеметрия;
   POST /api/console/run        — {argv: "discover gnd"} выполнить команду fleet.
 
+Карта флота (D2; координаты — метры, LOCAL_POSITION_NED: x/y — плоскость зала):
+
+  GET  /api/fleet              — карта: якоря UWB, треки, статусы/роли аппаратов;
+  POST /api/fleet/config       — {hall?, anchors?, track_limit?} настройки карты;
+  POST /api/fleet/role         — {target, role: ACTIVE|STANDBY|null} роль аппарата;
+  POST /api/fleet/position     — {target, x, y, z} позиция извне (мост/сим-feed).
+
 Фронтенд — один файл static/index.html (HTML+CSS+JS без сборщика).
 """
 
@@ -106,6 +113,8 @@ class FleetHandler(BaseHTTPRequestHandler):
                 return self._ok(**self.server.backend.jobs.get(job_id).snapshot(after))
             if route == "/api/monitor/state":
                 return self._ok(**self.server.backend.monitor_state())
+            if route == "/api/fleet":
+                return self._ok(**self.server.backend.fleet_state())
             return self._error(404, f"нет маршрута GET {route}")
         except BackendError as e:
             return self._error(400, str(e))
@@ -133,6 +142,18 @@ class FleetHandler(BaseHTTPRequestHandler):
                 lines = backend.node_command(str(body.get("target", "")),
                                              str(body.get("command", "")))
                 return self._ok(lines=lines)
+            if route == "/api/fleet/config":
+                backend.fleet_configure(body)
+                return self._ok(**backend.fleet_state())
+            if route == "/api/fleet/role":
+                backend.fleet_role(str(body.get("target", "")),
+                                   body.get("role"))
+                return self._ok(**backend.fleet_state())
+            if route == "/api/fleet/position":
+                backend.fleet_report(str(body.get("target", "")),
+                                     body.get("x"), body.get("y"),
+                                     body.get("z", 0.0))
+                return self._ok(**backend.fleet_state())
             if route == "/api/console/run":
                 argv = str(body.get("argv", "")).split()
                 if not argv:

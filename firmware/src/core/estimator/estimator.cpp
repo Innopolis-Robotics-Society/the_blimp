@@ -29,6 +29,10 @@ bool GyroBiasCalibrator::feed(const ImuSample &imu, float dt_s)
     if (ready_) {
         return true;
     }
+    if (dt_s <= 0.0f) {
+        // Некорректный шаг: сэмпл не накапливаем, окно не двигаем.
+        return false;
+    }
     const bool still =
         (imu.gyro_rps[0] > -kCalibGyroLimitRps && imu.gyro_rps[0] < kCalibGyroLimitRps) &&
         (imu.gyro_rps[1] > -kCalibGyroLimitRps && imu.gyro_rps[1] < kCalibGyroLimitRps) &&
@@ -36,7 +40,7 @@ bool GyroBiasCalibrator::feed(const ImuSample &imu, float dt_s)
     const float acc_norm2 = imu.accel_mps2[0] * imu.accel_mps2[0] +
                             imu.accel_mps2[1] * imu.accel_mps2[1] +
                             imu.accel_mps2[2] * imu.accel_mps2[2];
-    const float acc_err = sqrtf(acc_norm2) - kGravityMps2;
+    const float acc_err = std::sqrt(acc_norm2) - kGravityMps2;
     const bool level = acc_err > -kCalibAccelGateMps2 && acc_err < kCalibAccelGateMps2;
     if (!still || !level) {
         // Движение/наклон — окно начинается заново.
