@@ -15,9 +15,13 @@ IMAGE = bytes((i * 31 + 7) & 0xFF for i in range(5000))
 
 
 class FakeLink:
-    """Фейковый serial шлюза + эфир с узлом-приёмником (семантика ota.cpp)."""
+    """Фейковый serial шлюза + эфир с узлом-приёмником (семантика ota.cpp).
 
-    def __init__(self, drop_first_chunk_ack: bool = False,
+    Чанки принимаются по offset (как OtaAccumulator в net_ota.hpp): повтор
+    уже записанного не пишется, ответ — текущий прогресс (issue #22).
+    """
+
+    def __init__(self, drop_first_chunk_reply: bool = False,
                  reject: bool = False):
         self.rx = bytearray()      # байты для PC (read)
         self.bridged = False
@@ -27,7 +31,7 @@ class FakeLink:
         self.got_end = False
         self.chunks = 0
         self.seen: set[tuple[int, int]] = set()  # дедуп (src, seq) как в ядре
-        self.drop = drop_first_chunk_ack
+        self.drop = drop_first_chunk_reply
         self.reject = reject
 
     # -- serial API
@@ -81,16 +85,20 @@ class FakeLink:
                 "<BII", f.payload[:9])
             self.image.clear()
         elif f.type == codec.MsgType.FILE_CHUNK:
-            self.image += f.payload[4:]
-            self.chunks += 1
-            # прогресс после каждого чанка — клиент двигает окно по нему
+            offset = int.from_bytes(f.payload[:4], "little")
+            data = f.payload[4:]
+            if offset == len(self.image):
+                self.image += data
+                self.chunks += 1
+            # иначе — повтор/дырка (семантика net_ota.hpp): данные не пишем,
+            # но прогресс отвечаем (клиент ресинхронизируется по written)
             prog = codec.Frame(src=TARGET, dst=0, ttl=8,
                                type=int(codec.MsgType.FILE_END))
             prog.payload = struct.pack("<BI", 0, len(self.image)) + b"\x00"
-            self._reply(codec.encode_frame(prog))
-            if self.drop:          # данные приняты, но ACK «теряется»
+            if self.drop:          # ответ на чанк теряется целиком
                 self.drop = False
-                return codec.Frame()  # мусор вместо ACK
+                return codec.Frame()  # мусор вместо ACK (прогресс не шлём)
+            self._reply(codec.encode_frame(prog))
         elif f.type == codec.MsgType.FILE_END:
             self.got_end = True
             ok = (len(self.image) == self.expect_size
@@ -120,10 +128,12 @@ class TestOtaSender(unittest.TestCase):
         self.assertTrue(link.got_end)
         self.assertEqual(link.chunks, -(-5000 // ota.CHUNK_DATA))
 
-    def test_chunk_ack_retry(self):
-        # ACK первого чанка теряется — клиент пересылает ТОТ ЖЕ кадр;
-        # приёмник (дедуп как в ядре) не задваивает данные
-        link = self._run(FakeLink(drop_first_chunk_ack=True))
+    def test_chunk_reply_retry(self):
+        # Ответ на чанк теряется (issue #22): в режиме «отправь-жди» (окно 1)
+        # клиент повторяет чанк НОВЫМ seq; приёмник (идемпотентно, как
+        # net_ota) не задваивает данные и отвечает текущим прогрессом
+        with mock.patch.object(ota.OtaSender, "kWindow", 1):
+            link = self._run(FakeLink(drop_first_chunk_reply=True))
         self.assertEqual(bytes(link.image), IMAGE)
         self.assertEqual(link.chunks, -(-5000 // ota.CHUNK_DATA))
 

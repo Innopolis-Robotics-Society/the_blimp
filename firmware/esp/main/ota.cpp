@@ -42,6 +42,16 @@ bool g_handle_valid = false;
 bool g_error_reported = false;  // об ошибке — ОДИН ответ, не спам каждый чанк
 uint32_t g_last_activity_ms = 0;
 
+// Кэш ответа FILE_END: узел перезагружается через kRebootDelayMs после
+// успеха, а клиент повторяет END, если не получил ответ (потеря обратного
+// кадра — issue #22). Повтор END отвечает ТЕМ ЖЕ статусом, а не ошибкой.
+bool g_end_done = false;
+uint8_t g_end_status = 0;
+uint32_t g_end_written = 0;
+
+// Пауза перед ребутом: дать уйти ответу и повторам клиента его забрать.
+constexpr uint32_t kRebootDelayMs = 2000;
+
 // Очередь сообщений (SPSC: deliver-колбэки -> ota-задача).
 struct Item {
     uint16_t src = 0;
@@ -54,6 +64,8 @@ TaskQueue<Item, 16> g_queue;  // запас: потеря ACK'нутого ча�
 // Ответ FILE_END-статусом — ЛУЧШЕ-EFFORT (без need_ack): статус и так
 // дублирует смысл (клиент ждёт его отдельно), а need_ack на ответах забивал
 // kMaxPending неACK'нутыми ретрансмиссиями и душил радио-очередь.
+// Прогресс отвечает на КАЖДЫЙ повтор чанка (см. handle_chunk): потерянный
+// обратный кадр восстанавливается повтором запроса (issue #22).
 void respond(uint16_t dst, uint8_t status, uint32_t written)
 {
     if (g_router == nullptr) {
@@ -64,6 +76,15 @@ void respond(uint16_t dst, uint8_t status, uint32_t written)
     if (n > 0) {
         g_router->send(dst, kMsgFileEnd, payload, n, false);
     }
+}
+
+// Ответ на FILE_END с кэшем (повтор END — тем же статусом).
+void respond_end(uint16_t src, uint8_t status, uint32_t written)
+{
+    g_end_done = true;
+    g_end_status = status;
+    g_end_written = written;
+    respond(src, status, written);
 }
 
 void cleanup_ota()
@@ -104,6 +125,7 @@ void handle_start(uint16_t src, const uint8_t *data, size_t len)
         return;
     }
     g_error_reported = false;
+    g_end_done = false;  // новая сессия — кэш END не актуален
 
     const esp_partition_t *part = esp_ota_get_next_update_partition(nullptr);
     if (part == nullptr) {
@@ -124,6 +146,10 @@ void handle_start(uint16_t src, const uint8_t *data, size_t len)
              part->label);}
 
 // FILE_CHUNK: строго по offset; ошибка — аварийный конец (ответ сразу).
+// Повтор уже записанного чанка (ретрансмиссия клиента после потери
+// ответа-прогресса — issue #22) — НЕ ошибка: не пишем повторно, отвечаем
+// ТЕКУЩИМ ПРОГРЕССОМ (written). То же при дырке (offset > written):
+// клиент ресинхронизируется по written и повторяет с места обрыва.
 void handle_chunk(uint16_t src, const uint8_t *data, size_t len)
 {
     uint32_t offset = 0;
@@ -133,6 +159,11 @@ void handle_chunk(uint16_t src, const uint8_t *data, size_t len)
         return;
     }
     const Status st = g_acc.chunk(offset, payload, payload_len);
+    if (st == Status::Duplicate || st == Status::ErrOffset) {
+        respond(src, static_cast<uint8_t>(Status::Ok), g_acc.written());
+        g_last_activity_ms = now_ms();
+        return;
+    }
     if (st != Status::Ok) {
         ESP_LOGE(kTag, "чанк %u: ошибка %u", static_cast<unsigned>(offset),
                  static_cast<unsigned>(st));
@@ -160,16 +191,21 @@ void handle_chunk(uint16_t src, const uint8_t *data, size_t len)
 }
 
 // FILE_END: проверка crc/полноты + esp_ota_end; успех — переключение и ребут.
+// Повтор END (клиент не получил ответ) — ответ КЭШЕМ тем же статусом.
 void handle_end(uint16_t src)
 {
+    if (g_end_done) {
+        respond(src, g_end_status, g_end_written);
+        return;
+    }
     const uint32_t written = g_acc.written();
     const Status st = g_acc.end();
     if (st != Status::Ok || !g_handle_valid ||
         esp_ota_end(g_ota_handle) != ESP_OK) {
         ESP_LOGW(kTag, "образ отвергнут: %u", static_cast<unsigned>(st));
         g_handle_valid = false;
-        respond(src, static_cast<uint8_t>(st == Status::Ok ? Status::ErrCrc : st),
-                written);
+        respond_end(src, static_cast<uint8_t>(st == Status::Ok ? Status::ErrCrc : st),
+                    written);
         return;
     }
     g_handle_valid = false;
@@ -178,13 +214,13 @@ void handle_end(uint16_t src)
     if (part == nullptr ||
         esp_ota_set_boot_partition(part) != ESP_OK) {
         ESP_LOGE(kTag, "переключение загрузки не удалось");
-        respond(src, static_cast<uint8_t>(Status::ErrSize), written);
+        respond_end(src, static_cast<uint8_t>(Status::ErrSize), written);
         return;
     }
     ESP_LOGI(kTag, "образ принят (%u Б), загрузка со следующего старта",
              static_cast<unsigned>(written));
-    respond(src, static_cast<uint8_t>(Status::Ok), written);
-    vTaskDelay(pdMS_TO_TICKS(500));  // дать ответу уйти
+    respond_end(src, static_cast<uint8_t>(Status::Ok), written);
+    vTaskDelay(pdMS_TO_TICKS(kRebootDelayMs));  // дать повторам клиента уйти
     esp_restart();
 }
 
