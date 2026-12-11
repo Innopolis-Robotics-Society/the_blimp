@@ -314,5 +314,134 @@ class TestWebServer(unittest.TestCase):
         self.assertFalse(json.loads(raw)["ok"])
 
 
+# ================================================================ карта флота (D2)
+
+
+class TestFleetApi(unittest.TestCase):
+    """Маршруты карты флота + живая карта с >=2 аппаратами по HTTP."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.backend = be.FakeBackend(step_delay=0.0)
+        cls.server = web_server.make_server("127.0.0.1", 0, cls.backend)
+        cls.base = f"http://127.0.0.1:{cls.server.server_address[1]}"
+        cls.thread = threading.Thread(target=cls.server.serve_forever,
+                                      daemon=True)
+        cls.thread.start()
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.server.shutdown()
+        cls.server.server_close()
+
+    def test_map_screen_served(self):
+        code, data, raw = request(self.base + "/")
+        self.assertEqual(code, 200)
+        self.assertIsNone(data)  # не JSON
+        page = raw.decode()
+        for marker in ("Карта", "tab-map", "fleet-svg", "fleet-anchors",
+                       "ACTIVE", "STANDBY", "нет данных"):
+            self.assertIn(marker, page)
+
+    def test_fleet_live_map_two_vehicles(self):
+        """Критерий: живая карта — позиции/треки >=2 аппаратов с динамикой."""
+        code, f1, _ = request(self.base + "/api/fleet")
+        self.assertEqual(code, 200)
+        self.assertTrue(f1["ok"])
+        self.assertIn("anchors", f1)
+        self.assertIn("hall", f1)
+        self.assertGreaterEqual(len(f1["vehicles"]), 2, ">=2 аппаратов")
+        for veh in f1["vehicles"]:
+            self.assertEqual(veh["status"], "alive", veh["name"])
+            self.assertIsNotNone(veh["x"], veh["name"])
+            self.assertGreaterEqual(len(veh["track"]), 1, veh["name"])
+        time.sleep(0.2)
+        _c, f2, _ = request(self.base + "/api/fleet")
+        before = {v["name"]: v for v in f1["vehicles"]}
+        after = {v["name"]: v for v in f2["vehicles"]}
+        for name in before:
+            self.assertGreater(len(after[name]["track"]),
+                               len(before[name]["track"]), name)
+            moved = (after[name]["x"], after[name]["y"], after[name]["z"]) != \
+                    (before[name]["x"], before[name]["y"], before[name]["z"])
+            self.assertTrue(moved, f"{name}: позиция должна меняться")
+
+    def test_fleet_config_anchors_hall_track_limit(self):
+        code, data, _ = request(self.base + "/api/fleet/config", {
+            "anchors": [{"id": "A1", "x": 0, "y": 0, "z": 2.4},
+                        {"id": "A2", "x": 20, "y": 0, "z": 2.4}],
+            "hall": {"x_min": -1, "x_max": 21, "y_min": -1, "y_max": 15},
+            "track_limit": 40,
+        })
+        self.assertEqual(code, 200, data)
+        self.assertEqual([a["id"] for a in data["anchors"]], ["A1", "A2"])
+        self.assertEqual(data["hall"]["x_max"], 21.0)
+        self.assertEqual(data["track_limit"], 40)
+        # сохранилось и в следующих снимках
+        _c, f, _ = request(self.base + "/api/fleet")
+        self.assertEqual([a["id"] for a in f["anchors"]], ["A1", "A2"])
+        # авто-масштаб: hall = null
+        code, data, _ = request(self.base + "/api/fleet/config", {"hall": None})
+        self.assertEqual(code, 200)
+        self.assertIsNone(data["hall"])
+
+    def test_fleet_config_validation_400(self):
+        for cfg in [{"anchors": "мусор"},
+                    {"anchors": [{"id": "", "x": 0, "y": 0}]},
+                    {"hall": {"x_min": 5, "x_max": 1, "y_min": 0, "y_max": 2}},
+                    {"track_limit": -1},
+                    {"nope": 1}]:
+            code, data, _ = request(self.base + "/api/fleet/config", cfg)
+            self.assertEqual(code, 400, cfg)
+            self.assertFalse(data["ok"])
+            self.assertIn("error", data)
+
+    def test_fleet_role_flow(self):
+        code, data, _ = request(self.base + "/api/fleet/role",
+                                {"target": "air1", "role": "ACTIVE"})
+        self.assertEqual(code, 200, data)
+        roles = {v["name"]: v["role"] for v in data["vehicles"]}
+        self.assertEqual(roles["air1"], "ACTIVE")
+        # новый ACTIVE — старый уходит в STANDBY (software-plan §3.6)
+        _c, data, _ = request(self.base + "/api/fleet/role",
+                              {"target": "air2", "role": "ACTIVE"})
+        roles = {v["name"]: v["role"] for v in data["vehicles"]
+                 if v["name"] in ("air1", "air2")}
+        self.assertEqual(roles, {"air1": "STANDBY", "air2": "ACTIVE"})
+        # сброс роли -> null («нет данных»)
+        _c, data, _ = request(self.base + "/api/fleet/role", {"target": "air2"})
+        roles = {v["name"]: v["role"] for v in data["vehicles"]}
+        self.assertIsNone(roles["air2"])
+
+    def test_fleet_role_bad_400(self):
+        for body in [{"target": "air1", "role": "PILOT"},
+                     {"target": "", "role": "ACTIVE"}]:
+            code, data, _ = request(self.base + "/api/fleet/role", body)
+            self.assertEqual(code, 400, body)
+            self.assertFalse(data["ok"])
+
+    def test_fleet_position_feed(self):
+        """Адаптер приёма позиций извне (мост/сим-feed)."""
+        code, data, _ = request(self.base + "/api/fleet/position",
+                                {"target": "probe1", "x": 1.5,
+                                 "y": 2.5, "z": -0.5})
+        self.assertEqual(code, 200, data)
+        veh = [v for v in data["vehicles"] if v["name"] == "probe1"]
+        self.assertEqual(len(veh), 1)
+        self.assertEqual(veh[0]["status"], "alive")
+        self.assertEqual((veh[0]["x"], veh[0]["y"], veh[0]["z"]),
+                         (1.5, 2.5, -0.5))
+        self.assertEqual(veh[0]["role"], None)  # роль не выдумываем
+
+    def test_fleet_position_bad_400(self):
+        for body in [{"target": "p", "x": "oops", "y": 0},
+                     {"target": "p", "x": 0},
+                     {"x": 0, "y": 0},
+                     {"target": "p", "x": 0, "y": 1e999}]:
+            code, data, _ = request(self.base + "/api/fleet/position", body)
+            self.assertEqual(code, 400, body)
+            self.assertFalse(data["ok"])
+
+
 if __name__ == "__main__":
     unittest.main()
