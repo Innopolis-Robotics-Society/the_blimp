@@ -4,6 +4,7 @@ import _ctx  # noqa: F401
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 import db_params
 from _ctx import FIXTURES
@@ -95,7 +96,13 @@ class TestCsv(unittest.TestCase):
 
 class TestSecret(unittest.TestCase):
     def test_load_secret_default_file(self):
-        secret = db_params.load_secret()
+        # DEFAULT_SECRET_FILE (tools/logs/espnow-secret.txt) в git не входит и в CI
+        # отсутствует — подменяем путь на временный файл того же формата.
+        with tempfile.TemporaryDirectory() as td:
+            p = Path(td) / "espnow-secret.txt"
+            p.write_text(VALID_SECRET + "\n")
+            with mock.patch.object(db_params, "DEFAULT_SECRET_FILE", p):
+                secret = db_params.load_secret()
         self.assertEqual(secret, VALID_SECRET)
 
     def test_bad_secret(self):
