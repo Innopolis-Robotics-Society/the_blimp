@@ -80,6 +80,22 @@ void on_deliver(void *ctx, const Message &msg)
         return;
     }
 
+    // PONG — редкий и важный (round-trip/RTT): печатается ДО анти-флуда —
+    // иначе в потоке телеметрии бюджет строк/с съедается и pong не виден
+    // (кадры телеметрии FC приходят десятками в секунду).
+    if (msg.type == kMsgPong && msg.len == 4) {
+        static uint32_t pong_seen = 0;  // счётчик принятых PONG (диагностика)
+        ++pong_seen;
+        uint32_t ts = 0;
+        for (size_t i = 0; i < 4; ++i) {
+            ts |= static_cast<uint32_t>(msg.data[i]) << (8 * i);
+        }
+        std::printf("pong ← 0x%04X, rtt %lu мс (#%lu)\n", msg.src,
+                    static_cast<unsigned long>(now_ms() - ts),
+                    static_cast<unsigned long>(pong_seen));
+        return;
+    }
+
     // Анти-флуд: не больше 20 строк/с — printf из WiFi/UART-задач при
     // потоке сообщений вязнет в TX консоли и душит радио-задачу.
     static uint32_t window_start = 0;
@@ -94,15 +110,6 @@ void on_deliver(void *ctx, const Message &msg)
     }
     ++printed;
 
-    if (msg.type == kMsgPong && msg.len == 4) {
-        uint32_t ts = 0;
-        for (size_t i = 0; i < 4; ++i) {
-            ts |= static_cast<uint32_t>(msg.data[i]) << (8 * i);
-        }
-        std::printf("pong ← 0x%04X, rtt %lu мс\n", msg.src,
-                    static_cast<unsigned long>(now_ms() - ts));
-        return;
-    }
     std::printf("rx: type=0x%02X src=0x%04X len=%u%s\n", msg.type, msg.src,
                 static_cast<unsigned>(msg.len),
                 msg.was_fragmented ? " (frag)" : "");

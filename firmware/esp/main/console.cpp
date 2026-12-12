@@ -1,6 +1,6 @@
 // Консоль/CLI ESP-узла blimpnet (см. console.hpp).
 // Команды: help, info, stats, neighbors, ping <id>, echo <id> <text>,
-// id <n>, role <air|ground>, chan <n>, uart <baud>, save, reboot.
+// id <n>, role <air|ground>, chan <n>, uart [<baud> [tx rx]], save, reboot.
 
 #include "channel_mgr.hpp"
 #include "console.hpp"
@@ -107,7 +107,7 @@ void print_help()
         "  chan [<1..13>|auto <on|off>|solo <1..13>] — канал: переход сетью/авто/\n"
         "                        solo — локально без анонса (отладка)\n"
         "  scan                    — эфир по каналам (очки шума, меньше = тише)\n"
-        "  uart <baud>             — бод UART к FC (в RAM; save+reboot)\n"
+        "  uart [<baud> [tx rx]]   — UART к FC: бод и пины GPIO (в RAM; save+reboot)\n"
         "  led [on|off|auto|rgb <r> <g> <b>] — светодиод; без аргумента — статус\n"
         "  ask <id> <команда>     — выполнить команду консоли на узле 0x<id>\n"
         "  bridge                — сырой мост UART0<->ESP-NOW (OTA/PC-нода)\n"
@@ -119,12 +119,13 @@ void print_info(AppContext *ctx)
 {
     const uint32_t up_s = now_ms() / 1000;
     out(
-        "node 0x%04X  role=%s  channel=%u  uart=%s (baud %d)  led=%s\n"
+        "node 0x%04X  role=%s  channel=%u  uart=%s (baud %d, tx %d, rx %d)  led=%s\n"
         "fw_ver=%d  uptime=%02u:%02u:%02u  hello=%dms neighbor_timeout=%dms\n",
         ctx->cfg->node_id,
         ctx->cfg->role == Role::Air ? "air" : "ground",
         ctx->cfg->channel,
         ctx->cfg->uart_enabled ? "on" : "off", ctx->cfg->uart_baud,
+        ctx->cfg->uart_tx_pin, ctx->cfg->uart_rx_pin,
         led_state_name(led_state()),
         CONFIG_BLIMP_FW_VER, static_cast<unsigned>(up_s / 3600),
         static_cast<unsigned>((up_s / 60) % 60),
@@ -338,6 +339,38 @@ void cmd_ask(AppContext *ctx, const char *id_str, const char *text)
     }
 }
 
+// UART к FC (транспорт blimpnet): показ/смена бода и пинов GPIO.
+// Синтаксис: uart [<baud> [tx rx]] — пины меняются строго парой;
+// без аргументов — текущая конфигурация. В RAM; save+reboot — в NVS.
+void handle_uart(AppContext *ctx, char *arg)
+{
+    NodeConfig &cfg = *ctx->cfg;
+    if (arg == nullptr || *arg == '\0') {
+        out("uart: %s  tx=%d  rx=%d  baud=%d\n",
+            cfg.uart_enabled ? "on" : "off", cfg.uart_tx_pin, cfg.uart_rx_pin,
+            cfg.uart_baud);
+        return;
+    }
+    long baud = 0;
+    long tx = 0;
+    long rx = 0;
+    const int n = std::sscanf(arg, "%ld %ld %ld", &baud, &tx, &rx);
+    const bool baud_ok = n >= 1 && baud > 0 && baud <= 2000000;
+    const bool pins_ok = n == 1 ||
+                         (n == 3 && tx >= 0 && tx <= 48 && rx >= 0 && rx <= 48);
+    if (!baud_ok || !pins_ok) {
+        out("usage: uart [<baud> [tx rx]]  (GPIO 0..48)\n");
+        return;
+    }
+    cfg.uart_baud = static_cast<int>(baud);
+    if (n == 3) {
+        cfg.uart_tx_pin = static_cast<int>(tx);
+        cfg.uart_rx_pin = static_cast<int>(rx);
+    }
+    out("uart: baud=%d tx=%d rx=%d (save + reboot)\n", cfg.uart_baud,
+        cfg.uart_tx_pin, cfg.uart_rx_pin);
+}
+
 void handle_line(AppContext *ctx, char *line)
 {
     // Первое слово — команда, остальное — аргументы (на месте).
@@ -419,14 +452,7 @@ void handle_line(AppContext *ctx, char *line)
     } else if (std::strcmp(line, "scan") == 0) {
         channel_mgr_print();
     } else if (std::strcmp(line, "uart") == 0) {
-        char *end = nullptr;
-        const long baud = arg1 != nullptr ? std::strtol(arg1, &end, 10) : -1;
-        if (end == arg1 || baud <= 0) {
-            out("usage: uart <baud>\n");
-        } else {
-            ctx->cfg->uart_baud = static_cast<int>(baud);
-            out("uart baud = %ld (save + reboot)\n", baud);
-        }
+        handle_uart(ctx, arg1);
     } else if (std::strcmp(line, "led") == 0) {
         handle_led(ctx, arg1);
     } else if (std::strcmp(line, "bridge") == 0) {

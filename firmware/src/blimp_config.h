@@ -60,7 +60,13 @@
 #define BLIMP_ESP_UART USART2
 #endif
 #ifndef BLIMP_ESP_UART_BAUD
-#define BLIMP_ESP_UART_BAUD 921600U
+// 115200 — под стенд: бит-банг DShot гасит прерывания ~53 мкс на мотор-кадр
+// (300 кбит/с), а F722 USART принимает без FIFO (запас 2 байта = 22 мкс при
+// 921600) — при 921600 это 30–70% потерь входящих кадров (UART ORE). При
+// 115200 байт (87 мкс) переживает маску — потери ~0, телеметрии (~2 КБ/с)
+// хватает с запасом. Вернуть 921600 — после DShot через TIM+DMA или DMA-RX
+// UART (TODO firmware.cmake), либо поднять ручкой компиляции.
+#define BLIMP_ESP_UART_BAUD 115200U
 #endif
 #ifndef BLIMP_ESP_UART_TX_PORT
 #define BLIMP_ESP_UART_TX_PORT GPIOA
@@ -76,6 +82,28 @@
 #endif
 #ifndef BLIMP_ESP_UART_AF
 #define BLIMP_ESP_UART_AF GPIO_AF7_USART2
+#endif
+
+/* ==================== blimpnet: узел FC ==================== */
+// FC — узел blimpnet поверх uart2 (кадры «MAVLink внутри», телеметрия в
+// TELEMETRY 0x10; docs/p2p-network.md).
+
+// Node id узла (таблица адресации docs/p2p-network.md: 0x0001 — FC борта №1;
+// уникален в сети, 0xFFFF зарезервирован за broadcast).
+#ifndef BLIMP_NODE_ID
+#define BLIMP_NODE_ID 0x0001U
+#endif
+
+// Период HELLO-маяка, мс. Должен быть заметно меньше таймаута протухания
+// соседа (NetConfig::neighbor_timeout_ms = 400 мс): иначе сосед «теряется»
+// дольше допустимого (требование стенда: потеря соседа <= 500 мс).
+#ifndef BLIMP_NET_HELLO_PERIOD_MS
+#define BLIMP_NET_HELLO_PERIOD_MS 200U
+#endif
+
+// Период сводки принятого blimpnet в STATUSTEXT (наблюдаемость через USB), мс.
+#ifndef BLIMP_NET_RXLOG_PERIOD_MS
+#define BLIMP_NET_RXLOG_PERIOD_MS 1000U
 #endif
 
 /* ==================== UART: CRSF (ELRS) ==================== */
