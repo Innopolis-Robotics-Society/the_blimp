@@ -535,6 +535,68 @@ class TestFixed(unittest.TestCase):
         self.assertGreaterEqual(link.target.end_requests, 3)    # запрос + повтор + подтверждение
         self.assertGreaterEqual(link.target.cache_responses, 2)  # ответы кэшем
 
+    def test_confirm_response_lost_requires_second_answer(self):
+        # Ревью-fix2 MAJOR-1 / эксперимент E: потерян ответ ПОДТВЕРЖДАЮЩЕГО
+        # END — успех не может быть засчитан одним ответом (дубль-засчитывание
+        # ломало гарантию второго обмена): клиент повторяет, пока не получит
+        # ВТОРОЙ настоящий ответ.
+        link = SimLink(SimTarget(), ReverseLoss())
+        state = {"seen": 0}
+
+        def drop_second_end_status(raw: bytes) -> bool:
+            if _is_end_status(raw) and link.pc_end_requests > 0:
+                state["seen"] += 1
+                return state["seen"] == 2   # ответ подтверждающего END
+            return False
+
+        link.loss.drop_if = drop_second_end_status
+        msgs, err = _run(link, k_window=4)
+        self.assertIsNone(err, err)
+        self.assertEqual(bytes(link.target.image), IMAGE)
+        self.assertTrue(link.target.accepted)
+        self.assertGreaterEqual(link.loss.dropped, 1)
+        # успех — только после ПОВТОРА за потерянным подтверждением:
+        # с дубль-засчитыванием было бы end_requests=2 (1 ответ)
+        self.assertGreaterEqual(link.target.end_requests, 3)
+        self.assertGreaterEqual(link.target.cache_responses, 2)
+
+    def test_inflight_progress_and_lost_end_requests_timeout(self):
+        # Ревью-fix2 MAJOR-1 / эксперимент E2: запоздавший прогресс-дубль
+        # [0][5000] ещё В ПУТИ (прилетает после первой отправки END), а все
+        # запросы END теряются на ПРЯМОМ пути (drop_fwd_if): один кадр не
+        # может быть и ответом, и своим же «подтверждением» — честный
+        # таймаут, НЕ ложный успех (до фикса — SUCCESS при end_requests=0).
+        link = SimLink(SimTarget(), ReverseLoss())
+        msgs: list[str] = []
+        with _fast_time():
+            link.write(b"bridge\n")
+            sender = ota.OtaSender(ota.transports.SerialTransport(link),
+                                   TARGET, log=msgs.append)
+            sender.file_start(len(IMAGE), zlib.crc32(IMAGE) & 0xFFFFFFFF)
+            sender.transfer(IMAGE)
+            self.assertEqual(link.target.max_written, len(IMAGE))
+            state = {"stale_sent": False}
+
+            def drop_end_requests(f) -> bool:
+                if f.type == codec.MsgType.FILE_END and f.len == 0:
+                    if not state["stale_sent"]:
+                        state["stale_sent"] = True
+                        # «запоздавший прогресс дубля чанка» — в пути,
+                        # прилетает, пока клиент ждёт ответ на свой END
+                        stale = codec.Frame(src=TARGET, dst=0, ttl=8,
+                                            type=int(codec.MsgType.FILE_END))
+                        stale.payload = struct.pack("<BI", 0, len(IMAGE))
+                        link.rx += codec.encode_frame(stale)
+                    return True    # запрос END потерян — приёмник его не видит
+                return False
+
+            link.drop_fwd_if = drop_end_requests
+            with self.assertRaises(ota.OtaError) as cm:
+                sender.file_end()
+        self.assertIn("нет FILE_END-статуса", str(cm.exception))
+        self.assertEqual(link.target.end_requests, 0)  # END НИКОГДА не доходил
+        self.assertFalse(link.target.accepted)         # образ не переключался
+
     def test_end_lost_and_rebooted_honest_timeout(self):
         # Ревью MAJOR-2: все ответы END потеряны, узел перезагрузился
         # (свежая сессия) — повторы END не должны дать ЛОЖНЫЙ отказ
@@ -639,7 +701,8 @@ class TestRerunBeforeReboot(unittest.TestCase):
         # старой сессии!) => честный ступор, а не ложный успех (дыра,
         # закрытая в fix-2: ответ кэшем на чанк был ложным прогрессом).
         link = SimLink(SimTarget(), ReverseLoss())
-        _run(link)
+        msgs1, err1 = _run(link)
+        self.assertIsNone(err1, err1)   # первый прогон обязан быть успешным
         image2 = self._image2()
         state = {"dropped": False}
 

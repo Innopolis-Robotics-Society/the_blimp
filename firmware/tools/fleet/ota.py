@@ -68,7 +68,7 @@ class OtaSender:
         self.log = log
         self.seq = 0
         self.status_frame: codec.Frame | None = None  # пойманный FILE_END-статус
-        self.status_log: list[tuple[float, codec.Frame]] = []  # (время приёма, кадр)
+        self.status_log: list[codec.Frame] = []  # журнал ответов (порядок приёма)
         self.acked: set[int] = set()  # подтверждённые seq
 
     def _next_seq(self) -> int:
@@ -77,7 +77,6 @@ class OtaSender:
 
     def _drain(self) -> None:
         """Собрать входящее: ACK -> acked, FILE_END-статус/прогресс -> последний."""
-        now = time.time()
         for r in self.t.poll():
             if (r.type == codec.MsgType.ACK and r.src == self.target
                     and r.seq not in self.acked):
@@ -85,7 +84,7 @@ class OtaSender:
             elif (r.type == codec.MsgType.FILE_END and r.src == self.target
                     and r.len >= 5):
                 self.status_frame = r  # всегда самый свежий
-                self.status_log.append((now, r))
+                self.status_log.append(r)
 
     def _send_reliable(self, msg_type: int, payload: bytes) -> bool:
         """Отправить кадр и дождаться его ACK (окно: пока ждём — крутим drain)."""
@@ -187,36 +186,34 @@ class OtaSender:
     def file_end(self) -> tuple[int, int]:
         """END -> (статус, записано Б). Статус 0 — успех.
 
-        Успех подтверждается ВТОРЫМ ОБМЕНОМ (ревью MAJOR-3): на проводе
-        `[status][written]` неотличим от запоздавшего прогресса дубля чанка,
-        поэтому одиночного ответа мало. Считаются только ответы, пришедшие
-        ПОСЛЕ очередной отправки запроса (запоздалый прогресс, уже лежавший
-        в буфере порта, отбрасывается предварительным drain), а успех —
-        ответ на ПОДТВЕРЖДАЮЩИЙ запрос после первого. Запросы повторяются с
-        новым seq до ответа (приёмник идемпотентен: повтор END отвечает
-        кэшем тем же статусом)."""
+        Успех требует ДВУХ РАЗЛИЧНЫХ ответов (ревью-fix1 MAJOR-3): ответ на
+        проводе `[status][written]` неотличим от запоздавшего прогресса дубля
+        чанка. Свежесть — ВОДЯНОЙ ЗНАК ПО ЖУРНАЛУ ПРИЁМА (ревью-fix2
+        MAJOR-1): ответ засчитывается, только если он пришёл ПОСЛЕ очередной
+        отправки запроса (индекс в status_log >= знака), и КАЖДЫЙ ответ — не
+        более одного раза: один кадр не может быть и ответом, и его же
+        «подтверждением» (гарантия не зависит от разрешения часов). Запросы
+        повторяются с новым seq до ответа (приёмник идемпотентен: повтор END
+        отвечает кэшем тем же статусом).
+        """
 
-        def send_end() -> float:
+        def send_end() -> tuple[int, float]:
             seq = self._next_seq()
             f = codec.Frame(src=PC_NODE_ID, dst=self.target, ttl=TTL,
                             type=int(codec.MsgType.FILE_END), seq=seq)
             f.need_ack = True
             self.t.send_frame(codec.encode_frame(f))
-            return time.time()
+            # водяной знак: ответы с индексом < знака этой отправки — чужие
+            return len(self.status_log), time.time()
 
         self._drain()          # запоздалые ответы/прогресс — до запроса, stale
         self.status_log.clear()
         deadline = time.time() + STATUS_TIMEOUT
-        sent_at = send_end()
+        mark, sent_at = send_end()
         candidate: tuple[int, int] | None = None
         while time.time() < deadline:
             self._drain()
-            # Свежесть: ответ «не раньше отправки» (w >= sent_at). Метка w —
-            # время poll'а; при синхронном транспорте ответ на первый запрос
-            # поллит'ся в том же тике — строгое > отбрасывало бы его как
-            # stale и навязывало лишний обмен (ревью-fix1 NIT-2). Отсев
-            # настоящих запоздавших — предварительным drain выше.
-            fresh = [fr for (w, fr) in self.status_log if w >= sent_at]
+            fresh = self.status_log[mark:]  # только ПОСЛЕ последней отправки
             if fresh:
                 status, written = struct.unpack("<BI", fresh[-1].payload[:5])
                 if status != 0:
@@ -224,11 +221,11 @@ class OtaSender:
                                    f"записано {written} Б")
                 if candidate is None or written != candidate[1]:
                     candidate = (status, written)  # ещё не подтверждено
-                    sent_at = send_end()           # подтверждающий END
+                    mark, sent_at = send_end()     # подтверждающий END
                 else:
-                    return status, written         # подтверждено вторым обменом
+                    return status, written   # подтверждено ВТОРЫМ ответом
             if time.time() - sent_at > ACK_TIMEOUT:
-                sent_at = send_end()   # ответа нет — повтор запроса
+                mark, sent_at = send_end()   # ответа нет — повтор запроса
             time.sleep(0.02)
         raise OtaError("нет FILE_END-статуса от узла")
 
