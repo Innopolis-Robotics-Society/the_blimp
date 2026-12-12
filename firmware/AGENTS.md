@@ -46,6 +46,8 @@ cmake -S . -B build && cmake --build build && ctest --test-dir build --output-on
 
 ## Указатели
 
+- Архитектурный принцип полной наблюдаемости/управляемости параметров →
+  `docs/adr/0005-full-parameter-observability.md` (обязателен для новых модулей).
 - Задачи/этапы/приёмка → `../backlog/software-plan.md` (§3 компоненты, §4 этапы)
 - Модули и потоки данных → `docs/architecture.md`
 - MAVLink-диалект, каналы связи → `docs/protocol.md`
