@@ -10,6 +10,11 @@
 // USB CDC (Virtual COM Port): тот же MAVLink-поток (телеметрия/диагностика/
 // команды) — канал наблюдаемости №1. Отказ одного драйвера НЕ останавливает
 // прошивку: ошибка уходит в STATUSTEXT и флаги SYS_STATUS, остальное работает.
+//
+// UART2 (uart2 ↔ esp1, пины PA2/PA3): blimpnet-мост к ESP-узлу — телеметрия
+// уходит в сеть кадрами TELEMETRY «MAVLink внутри» (docs/p2p-network.md),
+// входящие кадры разбираются net-стеком (src/core/net) и попадают в link;
+// события MAVLink оттуда — те же, что из radio/usb.
 
 #include "board/board.hpp"
 #include "blimp_config.h"
@@ -19,10 +24,14 @@
 #include "core/mavlink/link.hpp"
 #include "core/mixer/mixer.hpp"
 #include "core/motors/motor_output.hpp"
+#include "core/net/net_mavlink_bridge.hpp"
 #include "drivers/dshot_stm32.hpp"
 #include "drivers/imu_icm42688.hpp"
+#include "drivers/rng_stm32.hpp"
 #include "drivers/uart_stm32.hpp"
 #include "drivers/usb_cdc_stm32.hpp"
+
+#include <cstdio>
 
 #include <stm32f7xx_hal.h>
 
@@ -53,9 +62,64 @@ blimp::motors::MotorOutput motor_output;
 blimp::control::Setpoint setpoint;
 blimp::mavlink::Link link;
 blimp::drivers::Stm32Uart radio_uart(BLIMP_RADIO_UART, BLIMP_RADIO_UART_BAUD);
+blimp::drivers::Stm32Uart esp_uart(BLIMP_ESP_UART, BLIMP_ESP_UART_BAUD);
 blimp::drivers::UsbCdc usb_cdc;
 blimp::drivers::Icm42688 imu;
 blimp::drivers::Stm32Dshot dshot;
+
+// Транспорт blimpnet поверх UART к ESP-мосту: write() копирует кадр в
+// TX-кольцо на время вызова — контракт net::Transport соблюдён.
+class EspNetTransport final : public blimp::net::Transport {
+public:
+    explicit EspNetTransport(blimp::drivers::Stm32Uart &uart) : uart_(uart) {}
+
+    bool transmit(const uint8_t *frame, size_t len) override
+    {
+        const size_t n = uart_.write(frame, len);
+        if (n != len) {
+            ++tx_short;  // TX-кольцо не приняло кадр целиком — потерян
+        }
+        return n == len;
+    }
+
+    uint32_t tx_short = 0;  // обрывы записи (диагностика, STATUSTEXT)
+
+private:
+    blimp::drivers::Stm32Uart &uart_;
+};
+
+// События MAVLink из blimpnet: колбэк приёма вызывается синхронно из
+// net_router.on_bytes() в этом же тике суперцикла.
+blimp::mavlink::Event net_events = blimp::mavlink::Event::None;
+
+// Кусок входящего MAVLink-потока из blimpnet -> link. Source::Net — свой
+// автомат разбора (контракт link.hpp: по одному на источник; потоки radio/usb/
+// net рвутся независимо и не теряют кадры друг друга).
+void on_net_mavlink(void *, const uint8_t *bytes, size_t len)
+{
+    net_events |= link.parse(bytes, len, blimp::mavlink::Link::Source::Net);
+}
+
+blimp::net::NetConfig make_net_cfg()
+{
+    blimp::net::NetConfig cfg;
+    cfg.node_id = static_cast<uint16_t>(BLIMP_NODE_ID);
+    // Стартовое значение seq — случайное (спека blimpnet: иначе кадры после
+    // ребута коллидируют со старыми (src, seq) в дедуп-кеше соседей).
+    // Источник — аппаратный RNG (drivers/rng_stm32: «на железе — RNG»).
+    const uint32_t r = blimp::drivers::random_u32();
+    cfg.seq_start = static_cast<uint16_t>(r ^ (r >> 16));
+    return cfg;
+}
+
+blimp::net::NodeApp::Config make_net_app_cfg()
+{
+    blimp::net::NodeApp::Config cfg;
+    cfg.role = 1;     // борт (air; роль узла в HELLO — как Role::Air у ESP)
+    cfg.app_ver = 1;  // версия прошивки FC (в HELLO)
+    cfg.hello_period_ms = BLIMP_NET_HELLO_PERIOD_MS;
+    return cfg;
+}
 
 }  // namespace
 
@@ -90,6 +154,22 @@ int main()
     link.log_status(dshot_ok ? MAV_SEVERITY_INFO : MAV_SEVERITY_ERROR,
                     dshot_ok ? "dshot: ok" : "dshot: FAIL");
 
+    // UART к ESP-мосту (blimpnet): не фатально — без него мост молчит.
+    const bool esp_uart_ok = esp_uart.init();
+    link.log_status(esp_uart_ok ? MAV_SEVERITY_INFO : MAV_SEVERITY_ERROR,
+                    esp_uart_ok ? "esp uart: ok" : "esp uart: FAIL");
+
+    // blimpnet-стек (uart2 ↔ esp1): собирается после board::init() —
+    // seq_start берётся из RNG (net_seq_seed). Логика — в core/net;
+    // суперцикл ниже только подаёт байты и время.
+    static EspNetTransport esp_net(esp_uart);
+    static blimp::net::NetConfig net_cfg = make_net_cfg();
+    static blimp::net::Router net_router(net_cfg, esp_net);
+    static blimp::net::NodeApp net_app(net_router, make_net_app_cfg());
+    static blimp::net::MavlinkBridge net_bridge(net_router, net_app);
+    net_router.set_deliver(&blimp::net::MavlinkBridge::deliver_fn, &net_bridge);
+    net_bridge.set_mavlink_sink(&on_net_mavlink, nullptr);
+
     // Стадия: драйверы инициализированы (итого 5 моргов до этого места).
     // Далее — heartbeat: мигаем 2 Гц в основном цикле.
     blimp::board::diag_stage(8);
@@ -103,6 +183,11 @@ int main()
     uint32_t last_ms = HAL_GetTick();
     uint32_t last_rc_ms = last_ms;
     uint32_t last_led_ms = last_ms;
+    uint32_t last_net_log_ms = last_ms;  // сводка blimpnet в STATUSTEXT
+    uint32_t last_net_svc = 0;           // service-ответы (PONG) на момент сводки
+    uint32_t last_net_short = 0;         // обрывы записи esp-транспорта
+    uint32_t last_net_mav_tx = 0;        // TELEMETRY-куски MAVLink уведено
+    uint32_t last_net_mav_rx = 0;        // TELEMETRY-куски MAVLink развернуто
     bool have_rc = false;       // был ли хоть один RC_CHANNELS_OVERRIDE
     bool armed_logged = false;  // прошлое состояние арма (для STATUSTEXT)
     bool rc_ok_logged = true;   // прошлое состояние RC-линка (для STATUSTEXT)
@@ -139,6 +224,18 @@ int main()
         rx_n = usb_cdc.read(rx_buf, sizeof(rx_buf));
         // У USB — свой автомат разбора: потоки радио и USB рвутся независимо.
         events |= link.parse(rx_buf, rx_n, blimp::mavlink::Link::Source::Usb);
+        // blimpnet (uart2 ↔ esp1): входящий поток -> net-стек (кадры
+        // разбираются, доставленное идёт в link колбэком on_net_mavlink);
+        // события MAVLink из него — те же, что из radio/usb.
+        rx_n = esp_uart.read(rx_buf, sizeof(rx_buf));
+        net_events = blimp::mavlink::Event::None;
+        if (rx_n > 0) {
+            net_router.on_bytes(rx_buf, rx_n);
+        }
+        events |= net_events;
+        // Таймеры net-стека (ретрансмиссии/соседи) и HELLO-маяк по расписанию.
+        net_router.tick(now_ms);
+        net_app.tick(now_ms);
         if (blimp::mavlink::has(events, blimp::mavlink::Event::RcChannels)) {
             last_rc_ms = now_ms;
             have_rc = true;
@@ -262,6 +359,53 @@ int main()
             blimp::board::diag_stage(13);  // radio write завершён
             if (usb_cdc.configured()) {
                 usb_cdc.write(tx_buf, tx_n);
+            }
+            // Та же телеметрия — в blimpnet («MAVLink внутри», TELEMETRY
+            // 0x10): best-effort, отказ транспорта кадр теряет (для сети),
+            // суперцикл не блокируется.
+            net_bridge.send_mavlink(tx_buf, tx_n);
+        }
+
+        // Наблюдаемость blimpnet: раз в период — сводка принятого в STATUSTEXT
+        // (src/type последнего и сколько; ответ на PING виден и на esp1).
+        if (now_ms - last_net_log_ms >= BLIMP_NET_RXLOG_PERIOD_MS) {
+            last_net_log_ms = now_ms;
+            const blimp::net::MavlinkBridge::RxNotice notice =
+                net_bridge.take_rx_notice();
+            if (notice.count > 0) {
+                char text[48];
+                std::snprintf(text, sizeof text,
+                              "net: rx %lu type=0x%02X src=0x%04X",
+                              static_cast<unsigned long>(notice.count),
+                              static_cast<unsigned>(notice.last_type),
+                              static_cast<unsigned>(notice.last_src));
+                link.log_status(MAV_SEVERITY_INFO, text);
+            }
+            // Диагностика отправки: service-ответы (PONG на PING) и обрывы
+            // записи в esp-транспорт (кадр потерян — TX-кольцо).
+            const uint32_t svc = net_bridge.stats().rx_service;
+            const uint32_t short_writes = esp_net.tx_short;
+            if (svc != last_net_svc || short_writes != last_net_short) {
+                last_net_svc = svc;
+                last_net_short = short_writes;
+                char text[48];
+                std::snprintf(text, sizeof text, "net: svc %lu short %lu",
+                              static_cast<unsigned long>(svc),
+                              static_cast<unsigned long>(short_writes));
+                link.log_status(MAV_SEVERITY_INFO, text);
+            }
+            // Диагностика «MAVLink внутри»: сколько кусков уведено/развернуто
+            // (unwrap TELEMETRY -> link.parse).
+            const uint32_t mav_tx = net_bridge.stats().tx_msgs;
+            const uint32_t mav_rx = net_bridge.stats().rx_msgs;
+            if (mav_tx != last_net_mav_tx || mav_rx != last_net_mav_rx) {
+                last_net_mav_tx = mav_tx;
+                last_net_mav_rx = mav_rx;
+                char text[48];
+                std::snprintf(text, sizeof text, "net: mav tx %lu rx %lu",
+                              static_cast<unsigned long>(mav_tx),
+                              static_cast<unsigned long>(mav_rx));
+                link.log_status(MAV_SEVERITY_INFO, text);
             }
         }
         blimp::board::diag_stage(14);  // итерация завершена

@@ -1,6 +1,7 @@
 // Консоль/CLI ESP-узла blimpnet (см. console.hpp).
 // Команды: help, info, stats, neighbors, ping <id>, echo <id> <text>,
-// id <n>, role <air|ground>, chan <n>, uart <baud>, save, reboot.
+// tx <id> <type> [<hex>], id <n>, role <air|ground>, chan <n>,
+// uart [<baud> [tx rx]], save, reboot.
 
 #include "channel_mgr.hpp"
 #include "console.hpp"
@@ -102,12 +103,13 @@ void print_help()
         "  neighbors               — соседи (из HELLO)\n"
         "  ping <id>               — PING узлу (id dec или 0x hex)\n"
         "  echo <id> <text>        — ECHO узлу (прикладной)\n"
+        "  tx <id> <type> [<hex>]  — сырой blimpnet-кадр (отладка/инъекция)\n"
         "  id <n>                  — node id (в RAM; save для NVS)\n"
         "  role <air|ground>       — роль (в RAM; save для NVS)\n"
         "  chan [<1..13>|auto <on|off>|solo <1..13>] — канал: переход сетью/авто/\n"
         "                        solo — локально без анонса (отладка)\n"
         "  scan                    — эфир по каналам (очки шума, меньше = тише)\n"
-        "  uart <baud>             — бод UART к FC (в RAM; save+reboot)\n"
+        "  uart [<baud> [tx rx]]   — UART к FC: бод и пины GPIO (в RAM; save+reboot)\n"
         "  led [on|off|auto|rgb <r> <g> <b>] — светодиод; без аргумента — статус\n"
         "  ask <id> <команда>     — выполнить команду консоли на узле 0x<id>\n"
         "  bridge                — сырой мост UART0<->ESP-NOW (OTA/PC-нода)\n"
@@ -119,12 +121,13 @@ void print_info(AppContext *ctx)
 {
     const uint32_t up_s = now_ms() / 1000;
     out(
-        "node 0x%04X  role=%s  channel=%u  uart=%s (baud %d)  led=%s\n"
+        "node 0x%04X  role=%s  channel=%u  uart=%s (baud %d, tx %d, rx %d)  led=%s\n"
         "fw_ver=%d  uptime=%02u:%02u:%02u  hello=%dms neighbor_timeout=%dms\n",
         ctx->cfg->node_id,
         ctx->cfg->role == Role::Air ? "air" : "ground",
         ctx->cfg->channel,
         ctx->cfg->uart_enabled ? "on" : "off", ctx->cfg->uart_baud,
+        ctx->cfg->uart_tx_pin, ctx->cfg->uart_rx_pin,
         led_state_name(led_state()),
         CONFIG_BLIMP_FW_VER, static_cast<unsigned>(up_s / 3600),
         static_cast<unsigned>((up_s / 60) % 60),
@@ -338,6 +341,97 @@ void cmd_ask(AppContext *ctx, const char *id_str, const char *text)
     }
 }
 
+// UART к FC (транспорт blimpnet): показ/смена бода и пинов GPIO.
+// Синтаксис: uart [<baud> [tx rx]] — пины меняются строго парой;
+// без аргументов — текущая конфигурация. В RAM; save+reboot — в NVS.
+void handle_uart(AppContext *ctx, char *arg)
+{
+    NodeConfig &cfg = *ctx->cfg;
+    if (arg == nullptr || *arg == '\0') {
+        out("uart: %s  tx=%d  rx=%d  baud=%d\n",
+            cfg.uart_enabled ? "on" : "off", cfg.uart_tx_pin, cfg.uart_rx_pin,
+            cfg.uart_baud);
+        return;
+    }
+    long baud = 0;
+    long tx = 0;
+    long rx = 0;
+    const int n = std::sscanf(arg, "%ld %ld %ld", &baud, &tx, &rx);
+    const bool baud_ok = n >= 1 && baud > 0 && baud <= 2000000;
+    // Пины: GPIO 0..48, кроме flash 26..32 (заведомо нерабочая раскладка),
+    // tx и rx — разные. Пины меняются строго парой.
+    const bool pins_ok =
+        n == 1 || (n == 3 && tx >= 0 && tx <= 48 && rx >= 0 && rx <= 48 &&
+                   tx != rx && (tx < 26 || tx > 32) && (rx < 26 || rx > 32));
+    if (!baud_ok || !pins_ok) {
+        out("usage: uart [<baud> [tx rx]]  (GPIO 0..48 без 26..32, tx != rx)\n");
+        return;
+    }
+    cfg.uart_baud = static_cast<int>(baud);
+    if (n == 3) {
+        cfg.uart_tx_pin = static_cast<int>(tx);
+        cfg.uart_rx_pin = static_cast<int>(rx);
+    }
+    out("uart: baud=%d tx=%d rx=%d (save + reboot)\n", cfg.uart_baud,
+        cfg.uart_tx_pin, cfg.uart_rx_pin);
+}
+
+// Сырая отправка blimpnet-сообщения (отладка/инъекция кадров):
+//   tx <id> <type> [<hex payload>]  — id/тип — dec или 0x hex; payload — hex
+// без пробелов (до kMaxPayload Б, буфер строки — 256). Инструмент проверки
+// пути net->MAVLink на FC (TELEMETRY с MAVLink внутри, см.
+// net_mavlink_bridge.hpp) и диагностики цепи.
+void cmd_tx(AppContext *ctx, char *arg)
+{
+    if (arg == nullptr || *arg == '\0') {
+        out("usage: tx <id> <type> [<hex>]  (hex — без пробелов)\n");
+        return;
+    }
+    char *end = nullptr;
+    const unsigned long dst = std::strtoul(arg, &end, 0);
+    if (end == arg || dst > 0xFFFF) {
+        out("usage: tx <id> <type> [<hex>]\n");
+        return;
+    }
+    while (*end == ' ') {
+        ++end;
+    }
+    char *end2 = nullptr;
+    const unsigned long type = std::strtoul(end, &end2, 0);
+    if (end2 == end || type > 0xFF) {
+        out("usage: tx <id> <type> [<hex>]\n");
+        return;
+    }
+    while (*end2 == ' ') {
+        ++end2;
+    }
+    uint8_t payload[blimp::net::kMaxPayload];
+    size_t len = 0;
+    const char *hex = end2;
+    while (hex[0] != '\0') {
+        if (hex[1] == '\0' || len >= sizeof payload) {
+            out("usage: tx <id> <type> [<hex>]  (чётный hex, до %u Б)\n",
+                static_cast<unsigned>(sizeof payload));
+            return;
+        }
+        char pair[3] = {hex[0], hex[1], '\0'};
+        char *end3 = nullptr;
+        const unsigned long b = std::strtoul(pair, &end3, 16);
+        if (end3 != pair + 2) {
+            out("usage: tx <id> <type> [<hex>]  (hex — без пробелов)\n");
+            return;
+        }
+        payload[len++] = static_cast<uint8_t>(b);
+        hex += 2;
+    }
+    const uint16_t seq = ctx->router->send(static_cast<uint16_t>(dst),
+                                           static_cast<uint8_t>(type), payload,
+                                           len);
+    out("tx -> 0x%04X type=0x%02X seq %u (%u Б)\n", static_cast<unsigned>(dst),
+        static_cast<unsigned>(type), static_cast<unsigned>(seq),
+        static_cast<unsigned>(len));
+}
+
 void handle_line(AppContext *ctx, char *line)
 {
     // Первое слово — команда, остальное — аргументы (на месте).
@@ -365,6 +459,8 @@ void handle_line(AppContext *ctx, char *line)
             *text++ = '\0';
         }
         cmd_echo(ctx, arg1, text);
+    } else if (std::strcmp(line, "tx") == 0) {
+        cmd_tx(ctx, arg1);
     } else if (std::strcmp(line, "id") == 0) {
         uint16_t id = 0;
         if (parse_node_id(arg1, &id)) {
@@ -419,14 +515,7 @@ void handle_line(AppContext *ctx, char *line)
     } else if (std::strcmp(line, "scan") == 0) {
         channel_mgr_print();
     } else if (std::strcmp(line, "uart") == 0) {
-        char *end = nullptr;
-        const long baud = arg1 != nullptr ? std::strtol(arg1, &end, 10) : -1;
-        if (end == arg1 || baud <= 0) {
-            out("usage: uart <baud>\n");
-        } else {
-            ctx->cfg->uart_baud = static_cast<int>(baud);
-            out("uart baud = %ld (save + reboot)\n", baud);
-        }
+        handle_uart(ctx, arg1);
     } else if (std::strcmp(line, "led") == 0) {
         handle_led(ctx, arg1);
     } else if (std::strcmp(line, "bridge") == 0) {
@@ -458,7 +547,7 @@ void handle_line(AppContext *ctx, char *line)
 void console_task(void *arg)
 {
     AppContext *ctx = static_cast<AppContext *>(arg);
-    char line[128];
+    char line[256];
     out("blimp node console ready (help)\n> ");
     std::fflush(stdout);
     for (;;) {
@@ -497,7 +586,7 @@ size_t console_exec(AppContext *ctx, const char *cmd, char *out_buf, size_t cap)
     if (out_buf != nullptr && cap > 0) {
         out_buf[0] = '\0';
     }
-    char line[128];
+    char line[256];
     std::snprintf(line, sizeof line, "%s", cmd != nullptr ? cmd : "");
     handle_line(ctx, line);
     const size_t len = g_out_len;

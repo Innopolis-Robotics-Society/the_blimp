@@ -115,7 +115,9 @@ public:
     // Источник байтов: у КАЖДОГО источника свой автомат разбора — потоки
     // рвутся в любом месте, и общий автомат терял кадры (чужие байты
     // вставали внутрь кадра, разобранного наполовину, — CRC падал).
-    enum class Source : uint8_t { Radio = 0, Usb = 1 };
+    // Radio — ELRS/CRSF, Usb — USB CDC, Net — blimpnet-мост (uart2 ↔ esp1):
+    // три независимых потока — три независимых автомата (rx_).
+    enum class Source : uint8_t { Radio = 0, Usb = 1, Net = 2 };
 
     // Скармливает кусок байтов из источника; поток может быть разорван между
     // вызовами (кадры собираются из фрагментов). Возвращает маску событий:
@@ -186,7 +188,7 @@ private:
         mavlink_message_t msg = {};
         mavlink_status_t status = {};
     };
-    ParserState rx_[2];
+    ParserState rx_[3];  // Radio, Usb, Net
 
     rc::RcChannels rc_ = {};
     RadioStatus radio_ = {};

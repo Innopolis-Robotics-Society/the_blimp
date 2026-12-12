@@ -64,7 +64,13 @@ menu "Blimpnet node"
 
     config BLIMP_UART_BAUD
         int "UART baud"
-        default 921600
+        default 115200
+        help
+            Должен совпадать с BLIMP_ESP_UART_BAUD прошивки FC
+            (src/blimp_config.h). Дефолт 115200 выбран по стенду:
+            при 921600 бит-банг DShot гасит прерывания и приём FC теряет
+            25-70% кадров (см. handoff-uart-fc-esp-2026-12-12).
+            Фактический бод переопределяется из NVS (консоль: uart ... + save).
 
     config BLIMP_LED_GPIO
         int "Обычный GPIO-светодиод (GPIO; -1 = нет)"

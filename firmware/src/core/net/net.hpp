@@ -8,6 +8,7 @@
 #include "core/net/net_crypto.hpp"
 #include "core/net/net_fanout.hpp"
 #include "core/net/net_frag.hpp"
+#include "core/net/net_mavlink_bridge.hpp"
 #include "core/net/net_mem.hpp"
 #include "core/net/net_node.hpp"
 #include "core/net/net_ota.hpp"
