@@ -60,7 +60,9 @@ HELLO-маяк (200 мс, потеря соседа ~0.41 с), консоль, N
 . $IDF_PATH/export.sh                  # ESP-IDF (на стенде: /home/daniyar/blimp-workspace/esp-idf)
 cd firmware/esp && idf.py set-target esp32s3 && idf.py build
 idf.py -p /dev/ttyACM0 flash monitor   # порт после usbipd attach
-python3 firmware/tools/esp_node.py -p /dev/ttyACM0 smoke 0x0012   # info→neighbors→ping→pong
+# консоль узла — из этого же каталога (firmware/esp):
+python3 ../tools/esp_node.py -p /dev/ttyACM0 smoke 0x0012   # info→neighbors→ping→pong
+# (из корня the_blimp: python3 firmware/tools/esp_node.py …)
 ```
 
 Конфиг узла — NVS (namespace `blimp`): `id`, `role`, `chan`, `uart` → `save`
@@ -82,7 +84,9 @@ python3 tools/fleet provision --all              # NVS-образ настрое
 python3 tools/fleet monitor <node>               # трафик: MAVLink/CRSF, LQ/RSSI
 python3 tools/fleet link-test --a P1 --b P2      # тест эфира туда-сюда, pass/fail
 python3 tools/fleet ota <node> --fw <bin>        # OTA по сети (serial-over-IP / HTTP / blimpnet)
-python3 tools/fleet cmd <node> raw <hex|текст>   # сырой вывод для отладки
+python3 tools/fleet reboot <node|--all>          # удалённая перезагрузка узла через его HTTP API (без USB)
+python3 tools/fleet cmd <node> raw <текст>       # сырой вывод для отладки
+python3 tools/fleet cmd <node> raw --hex <hex>   # данные как hex (БЕЗ --hex строка уходит как текст!)
 python3 tools/fleet web                          # дашборд (см. ниже)
 ```
 

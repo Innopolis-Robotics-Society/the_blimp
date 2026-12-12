@@ -58,7 +58,8 @@ command/target/confirmation** (упаковка по размеру полей, 
 ```
 
 - Вердикты: `MSP`/`CDC` (старт нормальный), `DFU` (чистый старт уходит в
-  ROM-загрузчик — option bytes), `SILENT` (ни DFU, ни CDC — падение на старте).
+  ROM-загрузчик — option bytes), `SILENT` (ни DFU, ни CDC за таймаут:
+  BOOT_ADD0 в «пустоту» (option bytes) **или** падение приложения на старте).
 - **Карман диагностики** (термин [GLOSSARY](../../../GLOSSARY.md)): слова в
   flash-секторе 0x08060000 (scratch), переживают сброс: причина аварии
   (kind: HARDFAULT/IWDG/…), стадия старта, PC/LR из кадра исключения,
