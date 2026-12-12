@@ -257,6 +257,40 @@ TEST(interleaved_sources_do_not_corrupt_frames)
     (void)t;
 }
 
+TEST(net_source_has_own_parser)
+{
+    // Фикс MAJOR-2 (Source::Net, rx_[3]): net-поток (blimpnet-мост) и USB
+    // не должны рвать кадры друг друга. Полкадра с одного источника, между
+    // кусками — мусор ДРУГОГО (и наоборот): кадры собираются, состояние
+    // парсеров независимо. Регрессия enum/массива будет поймана здесь.
+    Link link;
+    uint16_t raw[16];
+    for (size_t i = 0; i < 16; ++i) {
+        raw[i] = 1700;
+    }
+    const auto net_frame = rc_override_frame(BLIMP_SYSID, raw);
+    const size_t half = net_frame.size() / 2;
+    const uint8_t other_noise[6] = {0xDE, 0xAD, 0xBE, 0xEF, 0x00, 0x11};
+    CHECK(link.parse(net_frame.data(), half, Link::Source::Net) == Event::None);
+    CHECK(link.parse(other_noise, sizeof(other_noise), Link::Source::Usb) ==
+          Event::None);
+    CHECK(link.parse(net_frame.data() + half, net_frame.size() - half,
+                     Link::Source::Net) == Event::RcChannels);
+    CHECK(link.rc().us[0] == 1700);
+    // И наоборот: полкадра с Usb, мусор с Net.
+    for (size_t i = 0; i < 16; ++i) {
+        raw[i] = 1300;
+    }
+    const auto usb_frame = rc_override_frame(BLIMP_SYSID, raw);
+    const size_t half2 = usb_frame.size() / 2;
+    CHECK(link.parse(usb_frame.data(), half2, Link::Source::Usb) == Event::None);
+    CHECK(link.parse(other_noise, sizeof(other_noise), Link::Source::Net) ==
+          Event::None);
+    CHECK(link.parse(usb_frame.data() + half2, usb_frame.size() - half2,
+                     Link::Source::Usb) == Event::RcChannels);
+    CHECK(link.rc().us[0] == 1300);
+}
+
 TEST(radio_status_updates_link)
 {
     Link link;

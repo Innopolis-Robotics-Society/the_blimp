@@ -1,6 +1,7 @@
 // Консоль/CLI ESP-узла blimpnet (см. console.hpp).
 // Команды: help, info, stats, neighbors, ping <id>, echo <id> <text>,
-// id <n>, role <air|ground>, chan <n>, uart [<baud> [tx rx]], save, reboot.
+// tx <id> <type> [<hex>], id <n>, role <air|ground>, chan <n>,
+// uart [<baud> [tx rx]], save, reboot.
 
 #include "channel_mgr.hpp"
 #include "console.hpp"
@@ -102,6 +103,7 @@ void print_help()
         "  neighbors               — соседи (из HELLO)\n"
         "  ping <id>               — PING узлу (id dec или 0x hex)\n"
         "  echo <id> <text>        — ECHO узлу (прикладной)\n"
+        "  tx <id> <type> [<hex>]  — сырой blimpnet-кадр (отладка/инъекция)\n"
         "  id <n>                  — node id (в RAM; save для NVS)\n"
         "  role <air|ground>       — роль (в RAM; save для NVS)\n"
         "  chan [<1..13>|auto <on|off>|solo <1..13>] — канал: переход сетью/авто/\n"
@@ -374,6 +376,62 @@ void handle_uart(AppContext *ctx, char *arg)
         cfg.uart_tx_pin, cfg.uart_rx_pin);
 }
 
+// Сырая отправка blimpnet-сообщения (отладка/инъекция кадров):
+//   tx <id> <type> [<hex payload>]  — id/тип — dec или 0x hex; payload — hex
+// без пробелов (до kMaxPayload Б, буфер строки — 256). Инструмент проверки
+// пути net->MAVLink на FC (TELEMETRY с MAVLink внутри, см.
+// net_mavlink_bridge.hpp) и диагностики цепи.
+void cmd_tx(AppContext *ctx, char *arg)
+{
+    if (arg == nullptr || *arg == '\0') {
+        out("usage: tx <id> <type> [<hex>]  (hex — без пробелов)\n");
+        return;
+    }
+    char *end = nullptr;
+    const unsigned long dst = std::strtoul(arg, &end, 0);
+    if (end == arg || dst > 0xFFFF) {
+        out("usage: tx <id> <type> [<hex>]\n");
+        return;
+    }
+    while (*end == ' ') {
+        ++end;
+    }
+    char *end2 = nullptr;
+    const unsigned long type = std::strtoul(end, &end2, 0);
+    if (end2 == end || type > 0xFF) {
+        out("usage: tx <id> <type> [<hex>]\n");
+        return;
+    }
+    while (*end2 == ' ') {
+        ++end2;
+    }
+    uint8_t payload[blimp::net::kMaxPayload];
+    size_t len = 0;
+    const char *hex = end2;
+    while (hex[0] != '\0') {
+        if (hex[1] == '\0' || len >= sizeof payload) {
+            out("usage: tx <id> <type> [<hex>]  (чётный hex, до %u Б)\n",
+                static_cast<unsigned>(sizeof payload));
+            return;
+        }
+        char pair[3] = {hex[0], hex[1], '\0'};
+        char *end3 = nullptr;
+        const unsigned long b = std::strtoul(pair, &end3, 16);
+        if (end3 != pair + 2) {
+            out("usage: tx <id> <type> [<hex>]  (hex — без пробелов)\n");
+            return;
+        }
+        payload[len++] = static_cast<uint8_t>(b);
+        hex += 2;
+    }
+    const uint16_t seq = ctx->router->send(static_cast<uint16_t>(dst),
+                                           static_cast<uint8_t>(type), payload,
+                                           len);
+    out("tx -> 0x%04X type=0x%02X seq %u (%u Б)\n", static_cast<unsigned>(dst),
+        static_cast<unsigned>(type), static_cast<unsigned>(seq),
+        static_cast<unsigned>(len));
+}
+
 void handle_line(AppContext *ctx, char *line)
 {
     // Первое слово — команда, остальное — аргументы (на месте).
@@ -401,6 +459,8 @@ void handle_line(AppContext *ctx, char *line)
             *text++ = '\0';
         }
         cmd_echo(ctx, arg1, text);
+    } else if (std::strcmp(line, "tx") == 0) {
+        cmd_tx(ctx, arg1);
     } else if (std::strcmp(line, "id") == 0) {
         uint16_t id = 0;
         if (parse_node_id(arg1, &id)) {
@@ -487,7 +547,7 @@ void handle_line(AppContext *ctx, char *line)
 void console_task(void *arg)
 {
     AppContext *ctx = static_cast<AppContext *>(arg);
-    char line[128];
+    char line[256];
     out("blimp node console ready (help)\n> ");
     std::fflush(stdout);
     for (;;) {
@@ -526,7 +586,7 @@ size_t console_exec(AppContext *ctx, const char *cmd, char *out_buf, size_t cap)
     if (out_buf != nullptr && cap > 0) {
         out_buf[0] = '\0';
     }
-    char line[128];
+    char line[256];
     std::snprintf(line, sizeof line, "%s", cmd != nullptr ? cmd : "");
     handle_line(ctx, line);
     const size_t len = g_out_len;

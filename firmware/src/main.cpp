@@ -186,6 +186,8 @@ int main()
     uint32_t last_net_log_ms = last_ms;  // сводка blimpnet в STATUSTEXT
     uint32_t last_net_svc = 0;           // service-ответы (PONG) на момент сводки
     uint32_t last_net_short = 0;         // обрывы записи esp-транспорта
+    uint32_t last_net_mav_tx = 0;        // TELEMETRY-куски MAVLink уведено
+    uint32_t last_net_mav_rx = 0;        // TELEMETRY-куски MAVLink развернуто
     bool have_rc = false;       // был ли хоть один RC_CHANNELS_OVERRIDE
     bool armed_logged = false;  // прошлое состояние арма (для STATUSTEXT)
     bool rc_ok_logged = true;   // прошлое состояние RC-линка (для STATUSTEXT)
@@ -390,6 +392,19 @@ int main()
                 std::snprintf(text, sizeof text, "net: svc %lu short %lu",
                               static_cast<unsigned long>(svc),
                               static_cast<unsigned long>(short_writes));
+                link.log_status(MAV_SEVERITY_INFO, text);
+            }
+            // Диагностика «MAVLink внутри»: сколько кусков уведено/развернуто
+            // (unwrap TELEMETRY -> link.parse).
+            const uint32_t mav_tx = net_bridge.stats().tx_msgs;
+            const uint32_t mav_rx = net_bridge.stats().rx_msgs;
+            if (mav_tx != last_net_mav_tx || mav_rx != last_net_mav_rx) {
+                last_net_mav_tx = mav_tx;
+                last_net_mav_rx = mav_rx;
+                char text[48];
+                std::snprintf(text, sizeof text, "net: mav tx %lu rx %lu",
+                              static_cast<unsigned long>(mav_tx),
+                              static_cast<unsigned long>(mav_rx));
                 link.log_status(MAV_SEVERITY_INFO, text);
             }
         }
