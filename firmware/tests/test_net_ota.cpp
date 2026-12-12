@@ -150,6 +150,76 @@ TEST(ota_accumulator_errors)
     CHECK(acc.chunk(0, g_image, 10) == OtaAccumulator::Status::ErrState);
 }
 
+TEST(ota_accumulator_retransmit_idempotent)
+{
+    // Восстановление прогресса (issue #22): клиент повторяет чанк с НОВЫМ
+    // seq после потери ответа-прогресса; приёмник не пишет повторно и не
+    // рвёт сессию, а отвечает текущим written.
+    fill_image();
+    OtaAccumulator acc;
+    CHECK(acc.start(kImageSize, image_crc()) == OtaAccumulator::Status::Ok);
+
+    CHECK(acc.chunk(0, g_image, 235) == OtaAccumulator::Status::Ok);
+    CHECK(acc.written() == 235);
+
+    // Повтор уже записанного чанка — без записи (crc не портится).
+    CHECK(acc.chunk(0, g_image, 235) == OtaAccumulator::Status::Duplicate);
+    CHECK(acc.written() == 235);
+    CHECK(acc.crc() == crc32_update(0, g_image, 235));
+
+    // Частичное перекрытие (чужая сегментация) — ошибка отступа.
+    CHECK(acc.chunk(100, g_image + 100, 235) == OtaAccumulator::Status::ErrOffset);
+    CHECK(acc.written() == 235);
+
+    // Дырка (чанк впереди written) — ошибка отступа, сессия жива.
+    CHECK(acc.chunk(470, g_image + 470, 235) == OtaAccumulator::Status::ErrOffset);
+    CHECK(acc.written() == 235);
+
+    // Продолжение с правильного отступа — обычный приём.
+    CHECK(acc.chunk(235, g_image + 235, 235) == OtaAccumulator::Status::Ok);
+    CHECK(acc.written() == 470);
+    // Повтор первого чанка после продвижения — Duplicate.
+    CHECK(acc.chunk(235, g_image + 235, 235) == OtaAccumulator::Status::Duplicate);
+    CHECK(acc.written() == 470);
+    CHECK(acc.chunk(0, g_image, 235) == OtaAccumulator::Status::Duplicate);
+    CHECK(acc.written() == 470);
+}
+
+TEST(ota_accumulator_end_idempotent)
+{
+    // Повторный END (клиент не получил ответ-статус) — ТОТ ЖЕ результат,
+    // а не ErrState (иначе повтор END выглядит как отказ образа).
+    fill_image();
+    OtaAccumulator acc;
+    CHECK(acc.start(kImageSize, image_crc()) == OtaAccumulator::Status::Ok);
+    CHECK(acc.chunk(0, g_image, 100) == OtaAccumulator::Status::Ok);
+    CHECK(acc.end() == OtaAccumulator::Status::ErrSize);   // неполный образ
+    CHECK(acc.end() == OtaAccumulator::Status::ErrSize);   // повтор — тот же
+    CHECK(!acc.active());
+    CHECK(acc.chunk(100, g_image + 100, 10) == OtaAccumulator::Status::ErrState);
+
+    // Новая сессия после END — работает (ended_ сбрасывается).
+    OtaAccumulator acc2;
+    CHECK(acc2.start(kImageSize, image_crc() ^ 1) == OtaAccumulator::Status::Ok);
+    uint32_t off = 0;
+    while (off < kImageSize) {
+        const size_t len = kImageSize - off > 235 ? 235 : kImageSize - off;
+        acc2.chunk(off, g_image + off, len);
+        off += len;
+    }
+    CHECK(acc2.end() == OtaAccumulator::Status::ErrCrc);
+    CHECK(acc2.end() == OtaAccumulator::Status::ErrCrc);   // повтор — тот же
+
+    // END без START — ErrState; abort сбрасывает кэш END.
+    OtaAccumulator acc3;
+    CHECK(acc3.end() == OtaAccumulator::Status::ErrState);
+    CHECK(acc3.start(kImageSize, image_crc()) == OtaAccumulator::Status::Ok);
+    CHECK(acc3.chunk(0, g_image, 100) == OtaAccumulator::Status::Ok);
+    CHECK(acc3.end() == OtaAccumulator::Status::ErrSize);
+    acc3.abort();
+    CHECK(acc3.end() == OtaAccumulator::Status::ErrState);
+}
+
 int main()
 {
     return testfw::run_all();

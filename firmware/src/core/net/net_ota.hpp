@@ -11,6 +11,13 @@
 //
 // Надёжность — need_ack на каждый кадр (повторы ядра). Копии (src, seq)
 // отсекаются дедупом до прикладного слоя; чанки идут строго по offset.
+//
+// Повторы на прикладном уровне (issue #22): повтор ядра с тем же seq
+// приложению не виден (дедуп), поэтому для восстановления ПРОГРЕССА клиент
+// повторяет чанк с НОВЫМ seq. Накопитель обязан быть идемпотентен:
+// уже записанный чанк не пишется повторно (Status::Duplicate), а вызывающий
+// слой отвечает ТЕКУЩИМ ПРОГРЕССОМ (written) — это же подтверждение для
+// клиента (cumulative ACK). См. docs/p2p-network.md.
 
 #include <cstddef>
 #include <cstdint>
@@ -142,6 +149,9 @@ public:
         ErrSize = 3,     // размер не в лимитах / превышение образа
         ErrOffset = 4,   // чанк не по порядку
         ErrCrc = 5,      // итоговый crc не сошёлся
+        // Внутренний статус (в ответ НЕ кодируется): чанк уже записан —
+        // ретрансмиссия, повторно не пишем; ответ — текущий прогресс.
+        Duplicate = 6,
     };
 
     static constexpr uint32_t kMinImage = 0x1000;      // 4 КБ — не образ
@@ -160,12 +170,17 @@ public:
         expect_crc_ = crc32;
         written_ = 0;
         crc_ = 0;
+        ended_ = false;
         active_ = true;
         return Status::Ok;
     }
 
     // CHUNK: строго по offset (поток от одного источника). Ok — данные
     // накоплены (crc обновлён), вызывающий может писать их во флеш.
+    // Повтор уже записанного чанка (offset+len <= written) — Duplicate,
+    // без записи (клиент повторяет чанки, когда теряет ответ-прогресс).
+    // Чанк с отступом не по порядку (дырка/частичное перекрытие) — ErrOffset:
+    // вызывающий отвечает текущим прогрессом, НЕ рвёт сессию.
     Status chunk(uint32_t offset, const uint8_t *data, size_t len)
     {
         if (!active_) {
@@ -173,6 +188,10 @@ public:
         }
         if (data == nullptr || len == 0) {
             return Status::ErrSize;
+        }
+        if (offset < written_) {
+            return (offset + len <= written_) ? Status::Duplicate
+                                              : Status::ErrOffset;
         }
         if (offset != written_) {
             return Status::ErrOffset;
@@ -186,23 +205,31 @@ public:
     }
 
     // END: проверка полноты и контрольной суммы. Ok — образ цел,
-    // можно переключать загрузку.
+    // можно переключать загрузку. Повторный END (клиент не получил ответ) —
+    // ТОТ ЖЕ результат (идемпотентно), а не ErrState.
     Status end()
     {
+        if (ended_) {
+            return end_status_;
+        }
         if (!active_) {
             return Status::ErrState;
         }
         active_ = false;
+        ended_ = true;
         if (written_ != size_) {
-            return Status::ErrSize;
+            end_status_ = Status::ErrSize;
+        } else {
+            end_status_ = crc_ == expect_crc_ ? Status::Ok : Status::ErrCrc;
         }
-        return crc_ == expect_crc_ ? Status::Ok : Status::ErrCrc;
+        return end_status_;
     }
 
     // Аварийный сброс приёма (ошибка/таймаут).
     void abort()
     {
         active_ = false;
+        ended_ = false;
         written_ = 0;
     }
 
@@ -213,6 +240,8 @@ public:
 
 private:
     bool active_ = false;
+    bool ended_ = false;          // END уже обработан (повтор — тот же ответ)
+    Status end_status_ = Status::Ok;
     uint32_t size_ = 0;
     uint32_t expect_crc_ = 0;
     uint32_t written_ = 0;

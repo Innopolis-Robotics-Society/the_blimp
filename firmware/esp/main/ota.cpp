@@ -42,6 +42,22 @@ bool g_handle_valid = false;
 bool g_error_reported = false;  // об ошибке — ОДИН ответ, не спам каждый чанк
 uint32_t g_last_activity_ms = 0;
 
+// Кэш ответа FILE_END: клиент повторяет END, если не получил ответ (потеря
+// обратного кадра — issue #22). Повтор END отвечает ТЕМ ЖЕ статусом, а не
+// ошибкой; тот же кэш — ответ на запоздалые повторы чанков завершённой
+// сессии (ревью MAJOR-2: ErrState на провод не уходит).
+bool g_end_done = false;
+uint8_t g_end_status = 0;
+uint32_t g_end_written = 0;
+bool g_reboot_pending = false;  // образ принят — ждём тишины повторов
+uint32_t g_last_end_ms = 0;     // последний обмен завершённой сессии
+
+// Тишина повторов клиента перед ребутом (а не фиксированная пауза): пока
+// клиент стучится повторами END/чанков, кэш жив и отвечает — ребут только
+// когда повторы стихли (ревью MAJOR-2: повтор, упавший в свежую сессию
+// после ребута, раньше давал ложный отказ «образ отвергнут»).
+constexpr uint32_t kRebootDelayMs = 2000;
+
 // Очередь сообщений (SPSC: deliver-колбэки -> ota-задача).
 struct Item {
     uint16_t src = 0;
@@ -54,6 +70,8 @@ TaskQueue<Item, 16> g_queue;  // запас: потеря ACK'нутого ча�
 // Ответ FILE_END-статусом — ЛУЧШЕ-EFFORT (без need_ack): статус и так
 // дублирует смысл (клиент ждёт его отдельно), а need_ack на ответах забивал
 // kMaxPending неACK'нутыми ретрансмиссиями и душил радио-очередь.
+// Прогресс отвечает на КАЖДЫЙ повтор чанка (см. handle_chunk): потерянный
+// обратный кадр восстанавливается повтором запроса (issue #22).
 void respond(uint16_t dst, uint8_t status, uint32_t written)
 {
     if (g_router == nullptr) {
@@ -64,6 +82,16 @@ void respond(uint16_t dst, uint8_t status, uint32_t written)
     if (n > 0) {
         g_router->send(dst, kMsgFileEnd, payload, n, false);
     }
+}
+
+// Ответ на FILE_END с кэшем (повтор END — тем же статусом).
+void respond_end(uint16_t src, uint8_t status, uint32_t written)
+{
+    g_end_done = true;
+    g_end_status = status;
+    g_end_written = written;
+    g_last_end_ms = now_ms();
+    respond(src, status, written);
 }
 
 void cleanup_ota()
@@ -89,6 +117,14 @@ void report_error(uint16_t src, uint8_t status, uint32_t written)
 // FILE_START: стирание слота — секунды, но это ota-задача.
 void handle_start(uint16_t src, const uint8_t *data, size_t len)
 {
+    if (g_reboot_pending) {
+        // Образ принят, узел ждёт ребут: новую сессию НЕ принимаем и НЕ
+        // молчим (молчание + кэш давали ложный успех повторного запуска —
+        // ревью-fix1 MAJOR-1), а отвечаем явным отказом. Клиент поднимает
+        // «приёмник отверг данные: статус 1».
+        respond(src, static_cast<uint8_t>(Status::ErrBusy), 0);
+        return;
+    }
     uint32_t size = 0;
     uint32_t crc = 0;
     if (!parse_file_start(data, len, size, crc)) {
@@ -104,6 +140,7 @@ void handle_start(uint16_t src, const uint8_t *data, size_t len)
         return;
     }
     g_error_reported = false;
+    g_end_done = false;  // новая сессия — кэш END не актуален
 
     const esp_partition_t *part = esp_ota_get_next_update_partition(nullptr);
     if (part == nullptr) {
@@ -124,6 +161,10 @@ void handle_start(uint16_t src, const uint8_t *data, size_t len)
              part->label);}
 
 // FILE_CHUNK: строго по offset; ошибка — аварийный конец (ответ сразу).
+// Повтор уже записанного чанка (ретрансмиссия клиента после потери
+// ответа-прогресса — issue #22) — НЕ ошибка: не пишем повторно, отвечаем
+// ТЕКУЩИМ ПРОГРЕССОМ (written). То же при дырке (offset > written):
+// клиент ресинхронизируется по written и повторяет с места обрыва.
 void handle_chunk(uint16_t src, const uint8_t *data, size_t len)
 {
     uint32_t offset = 0;
@@ -133,6 +174,19 @@ void handle_chunk(uint16_t src, const uint8_t *data, size_t len)
         return;
     }
     const Status st = g_acc.chunk(offset, payload, payload_len);
+    if (st == Status::Duplicate || st == Status::ErrOffset) {
+        respond(src, static_cast<uint8_t>(Status::Ok), g_acc.written());
+        g_last_activity_ms = now_ms();
+        return;
+    }
+    if (st == Status::ErrState) {
+        // Вне сессии (запоздалый повтор после END/сбоя/ребута): ErrState на
+        // провод не уходим (иначе клиент примет его за отказ — ревью MAJOR-2),
+        // но и кэшем НЕ отвечаем: чанк чужой/новой сессии неотличим от
+        // повтора завершённой, а ответ кэшем — ложный прогресс (ревью-fix1
+        // MAJOR-1). Молчим: честный тишина/таймаут у клиента.
+        return;
+    }
     if (st != Status::Ok) {
         ESP_LOGE(kTag, "чанк %u: ошибка %u", static_cast<unsigned>(offset),
                  static_cast<unsigned>(st));
@@ -159,17 +213,30 @@ void handle_chunk(uint16_t src, const uint8_t *data, size_t len)
     g_last_activity_ms = now_ms();
 }
 
-// FILE_END: проверка crc/полноты + esp_ota_end; успех — переключение и ребут.
+// FILE_END: проверка crc/полноты + esp_ota_end; успех — переключение загрузки
+// (ребут — после тишины повторов, см. ota_task). Повтор END (клиент не получил
+// ответ) — ответ КЭШЕМ тем же статусом.
 void handle_end(uint16_t src)
 {
+    if (g_end_done) {
+        respond(src, g_end_status, g_end_written);
+        g_last_end_ms = now_ms();
+        return;
+    }
     const uint32_t written = g_acc.written();
     const Status st = g_acc.end();
+    if (st == Status::ErrState) {
+        // END вне сессии (повтор после ребута/чужой обмен): молчим — клиент
+        // даст честное «нет FILE_END-статуса», а не ложный отказ
+        // «образ отвергнут» (ревью MAJOR-2).
+        return;
+    }
     if (st != Status::Ok || !g_handle_valid ||
         esp_ota_end(g_ota_handle) != ESP_OK) {
         ESP_LOGW(kTag, "образ отвергнут: %u", static_cast<unsigned>(st));
         g_handle_valid = false;
-        respond(src, static_cast<uint8_t>(st == Status::Ok ? Status::ErrCrc : st),
-                written);
+        respond_end(src, static_cast<uint8_t>(st == Status::Ok ? Status::ErrCrc : st),
+                    written);
         return;
     }
     g_handle_valid = false;
@@ -178,14 +245,13 @@ void handle_end(uint16_t src)
     if (part == nullptr ||
         esp_ota_set_boot_partition(part) != ESP_OK) {
         ESP_LOGE(kTag, "переключение загрузки не удалось");
-        respond(src, static_cast<uint8_t>(Status::ErrSize), written);
+        respond_end(src, static_cast<uint8_t>(Status::ErrSize), written);
         return;
     }
     ESP_LOGI(kTag, "образ принят (%u Б), загрузка со следующего старта",
              static_cast<unsigned>(written));
-    respond(src, static_cast<uint8_t>(Status::Ok), written);
-    vTaskDelay(pdMS_TO_TICKS(500));  // дать ответу уйти
-    esp_restart();
+    respond_end(src, static_cast<uint8_t>(Status::Ok), written);
+    g_reboot_pending = true;  // ребут — после тишины повторов (ota_task)
 }
 
 void ota_task(void *)
@@ -193,6 +259,12 @@ void ota_task(void *)
     for (;;) {
         Item item;
         if (!g_queue.pop(item)) {
+            // Образ принят — ребут после тишины повторов клиента (кэш
+            // ответа жив, пока клиент стучится — см. handle_end).
+            if (g_reboot_pending &&
+                now_ms() - g_last_end_ms >= kRebootDelayMs) {
+                esp_restart();
+            }
             // Таймаут оборванного приёма: чанки перестали идти.
             if (g_acc.active() && now_ms() - g_last_activity_ms > 30000) {
                 ESP_LOGW(kTag, "приём оборван (тишина 30 с) — сброс");
