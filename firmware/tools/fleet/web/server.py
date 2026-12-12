@@ -21,6 +21,13 @@ JSON API (тела запросов/ответов — JSON; ошибки: {"ok"
   POST /api/fleet/role         — {target, role: ACTIVE|STANDBY|null} роль аппарата;
   POST /api/fleet/position     — {target, x, y, z} позиция извне (мост/сим-feed).
 
+SysID и журнал событий (D4; роли — через /api/fleet/role, не дублируются):
+
+  GET  /api/sysids             — все SysID сети: роль/статус/источники/данные;
+  POST /api/sysids/feed        — {sysid, source, name?, data?} наблюдение извне;
+  POST /api/sysids/bind        — {sysid, name|null} привязка SysID к аппарату;
+  GET  /api/events?after=N     — журнал событий флота (инкрементально, с seq).
+
 Фронтенд — один файл static/index.html (HTML+CSS+JS без сборщика).
 """
 
@@ -115,6 +122,11 @@ class FleetHandler(BaseHTTPRequestHandler):
                 return self._ok(**self.server.backend.monitor_state())
             if route == "/api/fleet":
                 return self._ok(**self.server.backend.fleet_state())
+            if route == "/api/sysids":
+                return self._ok(**self.server.backend.sysid_state())
+            if route == "/api/events":
+                after = int(query.get("after", "0") or 0)
+                return self._ok(**self.server.backend.events_state(after))
             return self._error(404, f"нет маршрута GET {route}")
         except BackendError as e:
             return self._error(400, str(e))
@@ -154,6 +166,14 @@ class FleetHandler(BaseHTTPRequestHandler):
                                      body.get("x"), body.get("y"),
                                      body.get("z", 0.0))
                 return self._ok(**backend.fleet_state())
+            if route == "/api/sysids/feed":
+                backend.sysid_feed(body.get("sysid"), body.get("source"),
+                                   name=body.get("name"),
+                                   data=body.get("data"))
+                return self._ok(**backend.sysid_state())
+            if route == "/api/sysids/bind":
+                backend.sysid_bind(body.get("sysid"), body.get("name"))
+                return self._ok(**backend.sysid_state())
             if route == "/api/console/run":
                 argv = str(body.get("argv", "")).split()
                 if not argv:

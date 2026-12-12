@@ -174,6 +174,30 @@
       объектов нет — позиции приходят из телеметрии (монитор) и API /api/fleet/position</div>
   </div>
   <div class="panel">
+    <div class="row" style="justify-content: space-between">
+      <h2 style="margin:0">SysID сети</h2>
+      <span class="muted">агрегация по источникам (монитор / feed); роль — ACTIVE/STANDBY (software-plan §3.6)</span>
+    </div>
+    <table id="sysid-table">
+      <thead><tr>
+        <th>SysID</th><th>Аппарат</th><th>Роль</th><th>Статус</th>
+        <th>Источники</th><th>Последние данные</th><th>Возраст, с</th>
+      </tr></thead>
+      <tbody></tbody>
+    </table>
+    <div class="muted" id="sysid-empty" style="display:none">
+      SysID ещё не видели — данные идут из телеметрии (монитор) и API /api/sysids/feed</div>
+  </div>
+  <div class="panel">
+    <h3>Журнал событий</h3>
+    <table id="events-table">
+      <thead><tr><th>Время</th><th>Тип</th><th>Объект</th><th>Событие</th></tr></thead>
+      <tbody></tbody>
+    </table>
+    <div class="muted" id="events-empty" style="display:none">событий нет</div>
+    <div class="muted">смены ролей, потеря/восстановление связи, команды оператора, полученные статусы</div>
+  </div>
+  <div class="panel">
     <h3>Конфигурация карты (зал / якоря UWB / треки)</h3>
     <div class="row">
       <div><label class="small">Зал: x min</label>
@@ -355,7 +379,11 @@ function switchTab(name) {
   if (name === "monitor" && monTimer) renderMonitor();
   if (name === "map") {
     loadFleet();
-    if (!fleetTimer) fleetTimer = setInterval(loadFleet, 1000);
+    loadSysids();
+    loadEvents();
+    if (!fleetTimer) {
+      fleetTimer = setInterval(() => { loadFleet(); loadSysids(); loadEvents(); }, 1000);
+    }
   } else if (fleetTimer) {
     clearInterval(fleetTimer);
     fleetTimer = null;
@@ -906,6 +934,94 @@ async function setFleetRole(name, role) {
   }
 }
 
+// ---------------------------------------------------------------- SysID + журнал событий (D4)
+
+let sysidsCache = [];
+let eventsAfter = 0;
+
+async function loadSysids() {
+  try {
+    const data = await api("/api/sysids");
+    sysidsCache = data.sysids || [];
+    $("sysid-empty").style.display = sysidsCache.length ? "none" : "block";
+    document.querySelector("#sysid-table tbody").innerHTML =
+      sysidsCache.map(sysidRow).join("");
+  } catch (e) {
+    $("sysid-empty").textContent = "ошибка: " + e.message;
+    $("sysid-empty").style.display = "block";
+  }
+}
+
+function sysidRow(s) {
+  const status = s.status === "alive"
+    ? '<span class="pill up">жив</span>'
+    : '<span class="pill down">нет данных</span>';
+  const roleOpts = ["", "ACTIVE", "STANDBY"].map((r) =>
+    '<option value="' + r + '"' + ((s.role || "") === r ? " selected" : "") +
+    ">" + (r || "— (нет данных)") + "</option>").join("");
+  const roleSel = s.name
+    ? '<select onchange="setSysidRole(' + s.sysid + ', this.value)">' + roleOpts + "</select>"
+    : '<span class="muted">привяжите аппарат</span>';
+  const data = Object.entries(s.last_data || {}).map(([msg, vals]) =>
+    "<div><b>" + esc(msg) + "</b> " + fmtVals(vals) + "</div>").join("") ||
+    '<span class="muted">—</span>';
+  return "<tr>" +
+    "<td><b>" + s.sysid + "</b></td>" +
+    '<td><input size="10" value="' + esc(s.name || "") +
+    '" placeholder="имя аппарата" onchange="bindSysid(' + s.sysid + ', this.value)"></td>' +
+    "<td>" + roleSel + "</td><td>" + status + "</td>" +
+    "<td>" + esc((s.sources || []).join(", ") || "—") + "</td>" +
+    "<td>" + data + "</td>" +
+    "<td>" + esc(s.age ?? "—") + "</td></tr>";
+}
+
+async function bindSysid(sysid, name) {
+  try {
+    await api("/api/sysids/bind", {sysid: sysid, name: name || null});
+    await loadSysids();
+  } catch (e) {
+    $("sysid-empty").textContent = "ошибка: " + e.message;
+    $("sysid-empty").style.display = "block";
+  }
+}
+
+async function setSysidRole(sysid, role) {
+  const entry = sysidsCache.find((s) => s.sysid === sysid);
+  if (!entry || !entry.name) return;
+  try {
+    // роль назначается существующим механизмом карты (D2, /api/fleet/role)
+    await api("/api/fleet/role", {target: entry.name, role: role || null});
+    await loadSysids();
+    await loadFleet();
+  } catch (e) {
+    $("sysid-empty").textContent = "ошибка: " + e.message;
+    $("sysid-empty").style.display = "block";
+  }
+}
+
+const EVENT_KINDS_RU = {role: "роль", link: "связь", command: "команда", status: "статус"};
+
+async function loadEvents() {
+  try {
+    const data = await api("/api/events?after=" + eventsAfter);
+    if (data.after < eventsAfter) return loadEvents();  // сервер перезапущен
+    const rows = (data.events || []).map((e) =>
+      "<tr><td class='muted'>" + esc(new Date(e.t * 1000).toLocaleTimeString()) +
+      "</td><td>" + esc(EVENT_KINDS_RU[e.kind] || e.kind) +
+      "</td><td>" + esc(e.target || "—") + "</td><td>" + esc(e.message) + "</td></tr>");
+    if (rows.length) {
+      const tbody = document.querySelector("#events-table tbody");
+      tbody.insertAdjacentHTML("beforeend", rows.join(""));
+      while (tbody.children.length > 500) tbody.removeChild(tbody.firstChild);
+    }
+    eventsAfter = data.after;
+    $("events-empty").style.display = eventsAfter ? "none" : "block";
+  } catch (e) {
+    $("events-empty").textContent = "ошибка: " + e.message;
+    $("events-empty").style.display = "block";
+  }
+}
+
 async function applyFleetConfig() {
   const msg = $("fleet-cfg-msg");
   const num = (id) => {
@@ -969,6 +1085,8 @@ async function runConsole() {
   await loadNodes();
   try { await loadNodeDetail(); } catch (e) { /* узлов пока нет */ }
   loadFleet();
+  loadSysids();
+  loadEvents();
 })();
 </script>
 </body>
