@@ -6,26 +6,35 @@
 
 В `src/core` сейчас нет MISSION-протокола (полный MAVLink MISSION — вне
 задачи), поэтому заливка идёт через транспорт миссий `MissionTransport` —
-точку расширения D3-перехода: `SimMissionTransport` (сим-аппараты контура
-fleet/sim) позже заменяется на MAVLink MISSION (MISSION_COUNT / MISSION_ITEM /
-MISSION_START / MISSION_CLEAR, прогресс — MISSION_CURRENT /
-MISSION_ITEM_REACHED) либо blimpnet FILE_* — UI и бэкенд не меняются.
+точку расширения D3-перехода: транспорты сим-контура позже заменяются на
+MAVLink MISSION (MISSION_COUNT / MISSION_ITEM / MISSION_START / MISSION_CLEAR,
+прогресс — MISSION_CURRENT / MISSION_ITEM_REACHED) либо blimpnet FILE_* —
+UI и бэкенд не меняются.
 
-Выполнение повторяет семантику «миссии из точек» сима
-(`sim/scenarios/waypoint_mission.hpp`, синхронно с ней):
-  * точки проходятся по порядку (`current` — индекс активной точки);
-  * активная точка — setpoint position hold: движение к ней с ограничением
-    скорости (`speed_mps`), как «смена путепoint-ов position hold»;
-  * точка засчитана при расстоянии до неё <= `tol_m` (по всем осям, как
-    `WaypointMission::reached`/`advance_if_reached`);
-  * после последней точки миссия «выполнена» (completed), аппарат держит
-    последнюю точку (position hold продолжается).
+Исполнители миссии — ДВА, и это важно различать:
 
-Модель без I/O и без wall-clock: шаг сим-аппарата задаётся явно
-(`SimVehicle.step(dt)` — детерминирован, как сценарии сима). Потокобезопасна
-только `MissionManager` (состояниями владеет бэкенд, движение гоняет поток
-`SimMissionTransport`). Ошибки данных/состояния — `MissionError`
-(400 в HTTP API).
+* **настоящий сим-контур** (критерий «миссия из браузера выполнена в симе»):
+  `web/simrunner.py` (`SimProcessTransport`) гоняет хостовый раннер
+  `sim/scenarios/mission_host.cpp` — сценарный контур сима
+  (`scenario_loop::Vehicle`: control position hold -> mixer -> MotorOutput ->
+  физика 6-DOF) с точками `WaypointMission`; позиции идут в сим-feed бэкенда,
+  статус/прогресс — в UI.
+* **кинематическая фикстура** (`SimVehicle`/`SimMissionTransport` ниже) —
+  юнит-фикстура БЕЗ физики: движение по прямой к точке с потолком скорости
+  (`speed_mps`). От сим-сценария взята ТОЛЬКО семантика засчёта точек:
+  порядок, `current` — индекс активной точки, засчёт при расстоянии
+  <= `tol_m` по всем осям (как `WaypointMission::reached`/`advance_if_reached`),
+  «выполнено» после последней точки. Это НЕ position hold и НЕ динамика сима:
+  профиль настоящего сима планарный (управляемы ось x + курс, см.
+  `scenario_loop.hpp`) — дрейф клона от сима на критерий не влияет, потому
+  что e2e-критерий исполняет настоящий сим (`tests/test_web_mission.py`).
+
+Модель без I/O и без wall-clock: шаг фикстуры задаётся явно
+(`SimVehicle.step(dt)` — детерминирован, как сценарии сима). `MissionManager`
+потокобезопасна: операции сериализованы `_op_lock` (атомарные переходы
+состояния), короткий `_lock` НИКОГДА не держится при вызовах транспорта
+(иначе дедлок с колбэками позиций сим-процесса). Ошибки данных/состояния —
+`MissionError` (400 в HTTP API).
 """
 
 from __future__ import annotations
@@ -148,13 +157,15 @@ class MissionTransport(abc.ABC):
 
 
 class SimVehicle:
-    """Сим-аппарат миссии: position hold по точкам (семантика waypoint_mission).
+    """Кинематическая фикстура миссии (НЕ физика сима и НЕ position hold).
 
-    Один шаг (`step(dt)`): движение к текущей точке со скоростью не более
-    `speed_mps` (точка задаёт setpoint position hold) и засчёт достижения
-    (`advance_if_reached`): точка пройдена при расстоянии до неё <= `tol_m`,
-    индекс переходит к следующей (порядок — как в `WaypointMission`). После
-    последней точки — состояние «completed», позиция держится (hold).
+    Движение по прямой к текущей точке с потолком скорости `speed_mps`; от
+    сим-сценария (`sim/scenarios/waypoint_mission.hpp`) взята ТОЛЬКО
+    семантика засчёта: `reached` (расстояние по всем осям <= `tol_m`) и
+    `advance_if_reached` (точка пройдена -> следующая, порядок как в
+    `WaypointMission`); после последней точки — «completed», позиция
+    замирает (фикстурный аналог удержания). Юнит-фикстура для модели
+    миссий; критерий «в симе» исполняет настоящий сим (`web/simrunner.py`).
     Детерминирован: состояние — функция последовательности шагов dt.
     """
 
@@ -234,9 +245,14 @@ class SimVehicle:
 
 
 class SimMissionTransport(MissionTransport):
-    """Транспорт миссий на сим-аппаратах контура fleet/sim (без железа).
+    """Транспорт миссий на кинематической фикстуре (юнит-фикстура).
 
-    Сим-аппарат (`SimVehicle`) — по одному на аппарат (target): заливка
+    НЕ «миссия в симе»: аппарат — `SimVehicle` (движение по прямой, без
+    физики); критерий «миссия из браузера выполнена в симе» закрывает
+    `web/simrunner.py` (`SimProcessTransport` -> настоящий сценарный контур).
+    Фикстура нужна для юнит-тестов модели миссий и демо-фикстуры FakeBackend.
+
+    Фикстурный аппарат (`SimVehicle`) — по одному на аппарат (target): заливка
     заводит его с текущей позиции аппарата на карте (`position_of`, иначе
     (0, 0, 0)), `start` гоняет фоновый тик-поток (`tick_hz`), позиция уходит
     в карту колбэком `on_position` (как сим-feed `/api/fleet/position`).
@@ -315,13 +331,20 @@ class SimMissionTransport(MissionTransport):
 
     def _run(self, target: str, vehicle: SimVehicle,
              stop: threading.Event) -> None:
-        last = time.monotonic()
-        while not stop.is_set() and vehicle.state == "executing":
-            now = time.monotonic()
-            vehicle.step(min(now - last, self.kMaxStepS))
-            last = now
-            self._emit(target, vehicle)
-            stop.wait(1.0 / self.tick_hz)
+        try:
+            last = time.monotonic()
+            while not stop.is_set() and vehicle.state == "executing":
+                now = time.monotonic()
+                vehicle.step(min(now - last, self.kMaxStepS))
+                last = now
+                self._emit(target, vehicle)
+                stop.wait(1.0 / self.tick_hz)
+        finally:
+            # штатное завершение: мёртвый поток в _runners не остаётся
+            with self._lock:
+                runner = self._runners.get(target)
+                if runner is not None and runner[1] is stop:
+                    del self._runners[target]
 
 
 class UnsupportedMissionTransport(MissionTransport):
@@ -353,13 +376,18 @@ class MissionManager:
     Одна миссия на аппарат (target — имя аппарата карты флота). Машина
     состояний: set_points -> draft -> upload -> ready -> start -> executing ->
     cancel -> cancelled / -> completed (прогресс опрашивается у транспорта).
+    Атомарность переходов: операции сериализованы `_op_lock` (вызова
+    транспорта включены — параллельные запросы не расходятся с транспортом);
+    короткий `_lock` защищает поля и НИКОГДА не держится при вызовах
+    транспорта (колбэки позиций сима берут `_lock` из своего потока).
     Изменения (заливка/старт/отмена/выполнение) копятся и читаются
     `drain_changes()` — бэкенд пишет их в журнал событий (D4).
     """
 
     def __init__(self, transport: MissionTransport):
         self._transport = transport
-        self._lock = threading.Lock()
+        self._op_lock = threading.Lock()  # сериализация операций (атомарность)
+        self._lock = threading.Lock()     # короткий лок полей (см. выше)
         self._missions: dict[str, Mission] = {}
         self._changes: list[dict] = []
 
@@ -369,78 +397,104 @@ class MissionManager:
         """Список точек миссии (замена: правки/удаление/очистка) -> снимок."""
         target = _check_target(target)
         points = parse_points(raw)
-        with self._lock:
-            mission = self._get(target, create=True)
-            self._require_not_running(mission, "правка точек")
-            mission.points = points
-            mission.state = "draft"
-            mission.current = 0
-            return mission.snapshot()
+        with self._op_lock:
+            with self._lock:
+                mission = self._get(target, create=True)
+                self._require_not_running(mission, "правка точек")
+                mission.points = points
+                mission.state = "draft"
+                mission.current = 0
+                return mission.snapshot()
 
     def upload(self, target) -> dict:
-        """Залить точки аппарату (заливка) -> снимок (state=ready)."""
+        """Залить точки аппарату (заливка) -> снимок (state=ready).
+
+        Переход атомарен: параллельная правка точек ждёт конца заливки —
+        в состоянии ready точки всегда ровно те, что улетели транспорту.
+        """
         target = _check_target(target)
-        with self._lock:
-            mission = self._get(target)
-            self._require_not_running(mission, "заливка")
-            if not mission.points:
-                raise MissionError(f"миссия {target}: нет точек для заливки")
-            points = [dict(p) for p in mission.points]
-        self._transport.upload(target, points)  # вне лока (см. MissionTransport)
-        with self._lock:
-            mission.state = "ready"
-            mission.current = 0
-            self._changes.append(
-                {"target": target,
-                 "message": f"миссия {target}: залита ({len(points)} точек)"})
-            return mission.snapshot()
+        with self._op_lock:
+            with self._lock:
+                mission = self._get(target)
+                self._require_not_running(mission, "заливка")
+                if not mission.points:
+                    raise MissionError(f"миссия {target}: нет точек для заливки")
+                points = [dict(p) for p in mission.points]
+            self._transport.upload(target, points)  # вне _lock (см. докстринг)
+            with self._lock:
+                mission.state = "ready"
+                mission.current = 0
+                self._changes.append(
+                    {"target": target,
+                     "message": f"миссия {target}: залита ({len(points)} точек)"})
+                return mission.snapshot()
 
     def start(self, target) -> dict:
         """Начать выполнение залитой миссии -> снимок (state=executing)."""
         target = _check_target(target)
-        with self._lock:
-            mission = self._get(target)
-            if mission.state != "ready":
-                raise MissionError(
-                    f"миссия {target}: старт только после заливки "
-                    f"(состояние: {mission.state})")
-            total = mission.total
-        self._transport.start(target)
-        with self._lock:
-            mission.state = "executing"
-            self._changes.append(
-                {"target": target,
-                 "message": f"миссия {target}: старт ({total} точек)"})
-            return mission.snapshot()
+        with self._op_lock:
+            with self._lock:
+                mission = self._get(target)
+                if mission.state != "ready":
+                    raise MissionError(
+                        f"миссия {target}: старт только после заливки "
+                        f"(состояние: {mission.state})")
+                total = mission.total
+            self._transport.start(target)
+            with self._lock:
+                mission.state = "executing"
+                self._changes.append(
+                    {"target": target,
+                     "message": f"миссия {target}: старт ({total} точек)"})
+                return mission.snapshot()
 
     def cancel(self, target) -> dict:
-        """Отменить выполнение/ожидание -> снимок (state=cancelled)."""
+        """Отменить выполнение/ожидание -> снимок (state=cancelled).
+
+        Штатное завершение важнее отмены: прогресс синхронизируется до и
+        после отмены — done, пришедший в момент отмены, даёт completed
+        (и событие «выполнена»), а не «отменена» после «выполнена».
+        """
         target = _check_target(target)
-        with self._lock:
-            mission = self._get(target)
-            if mission.state not in ("ready", "executing"):
-                raise MissionError(
-                    f"миссия {target}: отменять нечего (состояние: {mission.state})")
-        self._transport.cancel(target)
-        with self._lock:
-            mission.state = "cancelled"
-            self._changes.append(
-                {"target": target,
-                 "message": f"миссия {target}: отменена "
-                            f"(точка {mission.current}/{mission.total})"})
-            return mission.snapshot()
+        with self._op_lock:
+            with self._lock:
+                mission = self._get(target)
+            self._sync(mission)  # штатное завершение важнее отмены
+            with self._lock:
+                if mission.state not in ("ready", "executing"):
+                    raise MissionError(
+                        f"миссия {target}: отменять нечего "
+                        f"(состояние: {mission.state})")
+            self._transport.cancel(target)
+            progress = self._transport.progress(target)  # вне _lock
+            with self._lock:
+                if mission.state == "executing" and progress["state"] == "completed":
+                    mission.state = "completed"
+                    mission.current = mission.total
+                    self._changes.append(
+                        {"target": target,
+                         "message": f"миссия {target}: выполнена "
+                                    f"({mission.total}/{mission.total} точек)"})
+                elif mission.state in ("ready", "executing"):
+                    mission.state = "cancelled"
+                    self._changes.append(
+                        {"target": target,
+                         "message": f"миссия {target}: отменена "
+                                    f"(точка {mission.current}/{mission.total})"})
+                return mission.snapshot()
 
     # -- снимок и изменения
 
     def snapshot(self) -> list[dict]:
         """Снимки всех миссий (по имени аппарата), с прогрессом от транспорта."""
-        with self._lock:
-            missions = sorted(self._missions.values(),
-                              key=lambda m: m.target)
-        for mission in missions:
-            self._sync(mission)
-        with self._lock:
-            return [m.snapshot() for m in missions]
+        with self._op_lock:
+            with self._lock:
+                missions = sorted(self._missions.values(),
+                                  key=lambda m: m.target)
+            for mission in missions:
+                self._sync(mission)
+            with self._lock:
+                return [m.snapshot() for m in missions]
 
     def owns(self, target: str) -> bool:
         """Владеет ли миссия позицией аппарата (залита — сим-аппарат ведёт трек)."""
@@ -474,7 +528,11 @@ class MissionManager:
                 f"миссия {mission.target}: выполняется — {what} только после отмены")
 
     def _sync(self, mission: Mission) -> None:
-        """Прогресс с аппарата -> состояние миссии (события выполнения)."""
+        """Прогресс с аппарата -> состояние миссии (события выполнения).
+
+        Вызывать под `_op_lock` (операции сериализованы); вызов транспорта —
+        вне короткого `_lock`.
+        """
         if mission.state != "executing":
             return
         progress = self._transport.progress(mission.target)

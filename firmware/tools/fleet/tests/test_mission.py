@@ -7,6 +7,7 @@ D3-перехода (позже MAVLink MISSION вместо SimMissionTransport
 """
 
 import _ctx  # noqa: F401
+import threading
 import time
 import unittest
 
@@ -73,6 +74,20 @@ class TestParsePoints(unittest.TestCase):
         for raw in cases:
             with self.assertRaises(mission.MissionError, msg=raw):
                 mission.parse_points(raw)
+
+
+class BlockingTransport(FakeTransport):
+    """Транспорт с управляемой паузой в upload (гонка операций, MAJOR-3)."""
+
+    def __init__(self):
+        super().__init__()
+        self.upload_started = threading.Event()
+        self.release = threading.Event()
+
+    def upload(self, target, points):
+        self.upload_started.set()
+        self.release.wait(timeout=5.0)
+        super().upload(target, points)
 
 
 # ================================================================ MissionManager
@@ -221,6 +236,82 @@ class TestMissionManager(unittest.TestCase):
             self.missions.upload("air1")
         self.transport.error = None
         self.assertEqual(self.missions.snapshot()[0]["state"], "draft")
+
+    def test_parallel_edit_and_upload_stay_consistent(self):
+        """Атомарность переходов: правка точек ждёт конца заливки (MAJOR-3).
+
+        Без сериализации операций параллельная правка сбрасывала бы точку
+        ready после заливки: транспорт летит по старым точкам, API показывает
+        новые — тихое расхождение.
+        """
+        transport = BlockingTransport()
+        missions = mission.MissionManager(transport)
+        missions.set_points("air1", [{"x": 1, "y": 1}])
+        results = {}
+
+        def do_upload():
+            results["upload"] = missions.upload("air1")
+
+        thread_upload = threading.Thread(target=do_upload)
+        thread_upload.start()
+        self.assertTrue(transport.upload_started.wait(timeout=5.0))
+
+        def do_edit():
+            results["edit"] = missions.set_points("air1", [{"x": 2, "y": 2}])
+
+        thread_edit = threading.Thread(target=do_edit)
+        thread_edit.start()
+        time.sleep(0.1)
+        self.assertTrue(thread_edit.is_alive(),
+                        "правка точек должна ждать конца заливки")
+        transport.release.set()
+        thread_upload.join(timeout=5.0)
+        thread_edit.join(timeout=5.0)
+        # после правки — draft с новыми точками (перезаливка явная), а НЕ
+        # ready с точками, которых нет в транспорте
+        snap = missions.snapshot()[0]
+        self.assertEqual(snap["state"], "draft")
+        self.assertEqual(snap["points"], [{"x": 2.0, "y": 2.0, "z": 0.0}])
+        self.assertEqual(results["upload"]["state"], "ready")
+        self.assertEqual(results["edit"]["state"], "draft")
+        self.assertEqual(transport.calls[0][1][1],
+                         [{"x": 1.0, "y": 1.0, "z": 0.0}])  # транспорт получил P1
+        with self.assertRaises(mission.MissionError):
+            missions.start("air1")  # незалитая миссия не стартует
+
+    def test_completion_wins_over_cancel(self):
+        """Штатное завершение важнее отмены (done до отмены -> completed)."""
+        self.missions.set_points("air1", [{"x": 0, "y": 0}])
+        self.missions.upload("air1")
+        self.missions.start("air1")
+        self.transport.prog = {"state": "completed", "current": 1, "total": 1}
+        with self.assertRaises(mission.MissionError) as ctx:
+            self.missions.cancel("air1")  # отменять нечего — уже выполнена
+        self.assertIn("completed", str(ctx.exception))
+        snap = self.missions.snapshot()[0]
+        self.assertEqual(snap["state"], "completed")
+        messages = [c["message"] for c in self.missions.drain_changes()]
+        self.assertEqual(messages[-1], "миссия air1: выполнена (1/1 точек)")
+        self.assertNotIn("отменена", " ".join(messages))
+
+    def test_done_arriving_during_cancel_marks_completed(self):
+        """done, пришедший в момент отмены, даёт completed — не «отменена»."""
+        transport = FakeTransport()
+
+        def cancel_and_finish(target):
+            transport.calls.append(("cancel", (target,)))
+            transport.prog = {"state": "completed", "current": 1, "total": 1}
+
+        transport.cancel = cancel_and_finish
+        missions = mission.MissionManager(transport)
+        missions.set_points("air1", [{"x": 0, "y": 0}])
+        missions.upload("air1")
+        missions.start("air1")
+        snap = missions.cancel("air1")
+        self.assertEqual(snap["state"], "completed")
+        self.assertEqual(snap["current"], 1)
+        messages = [c["message"] for c in missions.drain_changes()]
+        self.assertEqual(messages[-1], "миссия air1: выполнена (1/1 точек)")
 
 
 # ================================================================ SimVehicle
@@ -376,6 +467,18 @@ class TestSimMissionTransport(unittest.TestCase):
             transport.progress("нет такого")
         with self.assertRaises(mission.MissionError):
             transport.start("нет такого")
+
+    def test_runner_entry_removed_after_completion(self):
+        """Штатное завершение: мёртвый поток не остаётся в _runners (MINOR-6)."""
+        transport = mission.SimMissionTransport()
+        transport.on_position = lambda t, x, y, z: None
+        transport.upload("air1", [{"x": 0.1, "y": 0.0, "z": 0.0}])
+        transport.start("air1")
+        wait_progress(transport, "air1", ("completed",))
+        deadline = time.monotonic() + 2.0
+        while time.monotonic() < deadline and "air1" in transport._runners:
+            time.sleep(0.01)
+        self.assertNotIn("air1", transport._runners)
 
 
 class TestUnsupportedMissionTransport(unittest.TestCase):

@@ -197,17 +197,19 @@ class FleetHandler(BaseHTTPRequestHandler):
                 backend.sysid_bind(body.get("sysid"), body.get("name"))
                 return self._ok(**backend.sysid_state())
             if route == "/api/mission/points":
+                # target — как есть: валидирует модель миссий (непустая
+                # строка), JSON-объект/список не превращается в «имя»
                 return self._ok(mission=backend.mission_points(
-                    str(body.get("target", "")), body.get("points")))
+                    body.get("target"), body.get("points")))
             if route == "/api/mission/upload":
                 return self._ok(mission=backend.mission_upload(
-                    str(body.get("target", ""))))
+                    body.get("target")))
             if route == "/api/mission/start":
                 return self._ok(mission=backend.mission_start(
-                    str(body.get("target", ""))))
+                    body.get("target")))
             if route == "/api/mission/cancel":
                 return self._ok(mission=backend.mission_cancel(
-                    str(body.get("target", ""))))
+                    body.get("target")))
             if route == "/api/console/run":
                 argv = str(body.get("argv", "")).split()
                 if not argv:

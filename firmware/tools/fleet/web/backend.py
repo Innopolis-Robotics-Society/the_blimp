@@ -19,8 +19,10 @@ D4 (issue #29): поверх карты флота — реестр SysID (web/s
 полученные статусы). Роли ACTIVE/STANDBY живут в FleetMap (не дублируются).
 
 D3 (issue #28): миссии из браузера (web/mission.py) — клик точек -> заливка
-через MissionTransport -> выполнение (семантика waypoint_mission сима) ->
-статус/прогресс. Заливка на реальный FC (MAVLink MISSION) — точка расширения
+через MissionTransport -> выполнение -> статус/прогресс. Исполнитель в e2e
+«в симе» — настоящий сим-контур (web/simrunner.py: mission_host поверх
+scenario_loop::Vehicle + WaypointMission); кинематическая фикстура (SimVehicle)
+— юнит-фикстура. Заливка на реальный FC (MAVLink MISSION) — точка расширения
 D3-перехода, сейчас транспорт миссий только в сим-контуре (FakeBackend).
 """
 
@@ -481,7 +483,10 @@ class Backend:
         return self.missions.snapshot()
 
     def _mission_note(self, target: str, x: float, y: float, z: float) -> None:
-        """Позиция сим-аппарата миссии -> карта (как сим-feed /api/fleet/position)."""
+        """Позиция аппарата миссии (сим-контур/фикстура) -> карта (сим-feed).
+
+        Тот же канал, что POST /api/fleet/position.
+        """
         self.fleet_report(target, x, y, z)
 
     def _mission_position_of(self, target: str):
@@ -913,14 +918,20 @@ class FakeBackend(Backend):
     }
 
     def __init__(self, step_delay: float = 0.25, now=None,
-                 event_limit: int = eventlog.DEFAULT_LIMIT):
-        # миссии — на сим-аппаратах контура fleet/sim (D3): позиция сим-аппарата
-        # уходит в карту, стартовая точка берётся из текущей позиции аппарата.
-        transport = mission_mod.SimMissionTransport()
+                 event_limit: int = eventlog.DEFAULT_LIMIT,
+                 mission_transport: mission_mod.MissionTransport | None = None):
+        # Миссии — через транспорт (D3): по умолчанию кинематическая фикстура
+        # (SimMissionTransport); e2e «в симе» подключает настоящий сим-контур
+        # (web/simrunner.SimProcessTransport -> mission_host). Позиции аппарата
+        # миссии уходят в карту, стартовая точка — текущая позиция на карте.
+        if mission_transport is None:
+            mission_transport = mission_mod.SimMissionTransport()
         super().__init__(now=now, event_limit=event_limit,
-                         mission_transport=transport)
-        transport.on_position = self._mission_note
-        transport.position_of = self._mission_position_of
+                         mission_transport=mission_transport)
+        if hasattr(mission_transport, "on_position"):
+            mission_transport.on_position = self._mission_note
+        if hasattr(mission_transport, "position_of"):
+            mission_transport.position_of = self._mission_position_of
         self.step_delay = step_delay
         self._started = time.time()
         self._fleet_t0 = time.monotonic()
@@ -1211,6 +1222,6 @@ class FakeBackend(Backend):
         t = time.monotonic() - self._fleet_t0
         for name, motion in self._FLEET_MOTION.items():
             if self.missions.owns(name):
-                continue  # позицией владеет сим-аппарат миссии (D3)
+                continue  # позицией владеет аппарат миссии (D3)
             x, y, z = motion(t)
             self.fleet.report(name, x, y, z)
