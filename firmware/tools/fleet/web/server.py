@@ -30,6 +30,15 @@ SysID и журнал событий (D4; роли — через /api/fleet/rol
                                  устаревший курсор чужого запуска -> reset=true
                                  и журнал с начала одним ответом).
 
+Миссии (D3; транспорт — web/mission.py, точка расширения под MAVLink MISSION):
+
+  GET  /api/mission              — миссии: точки, состояние, текущая точка;
+  POST /api/mission/points       — {target, points} список точек (замена:
+                                   порядок/правки/удаление/очистка);
+  POST /api/mission/upload       — {target} заливка точек аппарату;
+  POST /api/mission/start        — {target} начать выполнение;
+  POST /api/mission/cancel       — {target} отменить выполнение.
+
 Фронтенд — один файл static/index.html (HTML+CSS+JS без сборщика).
 """
 
@@ -138,6 +147,8 @@ class FleetHandler(BaseHTTPRequestHandler):
             if route == "/api/events":
                 return self._ok(**self.server.backend.events_state(
                     self._after(query)))
+            if route == "/api/mission":
+                return self._ok(missions=self.server.backend.mission_state())
             return self._error(404, f"нет маршрута GET {route}")
         except BackendError as e:
             return self._error(400, str(e))
@@ -185,6 +196,18 @@ class FleetHandler(BaseHTTPRequestHandler):
             if route == "/api/sysids/bind":
                 backend.sysid_bind(body.get("sysid"), body.get("name"))
                 return self._ok(**backend.sysid_state())
+            if route == "/api/mission/points":
+                return self._ok(mission=backend.mission_points(
+                    str(body.get("target", "")), body.get("points")))
+            if route == "/api/mission/upload":
+                return self._ok(mission=backend.mission_upload(
+                    str(body.get("target", ""))))
+            if route == "/api/mission/start":
+                return self._ok(mission=backend.mission_start(
+                    str(body.get("target", ""))))
+            if route == "/api/mission/cancel":
+                return self._ok(mission=backend.mission_cancel(
+                    str(body.get("target", ""))))
             if route == "/api/console/run":
                 argv = str(body.get("argv", "")).split()
                 if not argv:
