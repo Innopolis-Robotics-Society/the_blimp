@@ -158,8 +158,36 @@
       <span><span class="dot" style="background:var(--accent)"></span>якорь UWB</span>
       <span><span class="dot" style="background:var(--accent)"></span>ACTIVE</span>
       <span><span class="dot" style="background:var(--muted)"></span>STANDBY</span>
+      <span><span class="dot" style="background:var(--warn)"></span>точка миссии (клик по карте — добавить)</span>
       <span class="muted" id="fleet-scale">координаты: метры (x/y — плоскость зала, как LOCAL_POSITION_NED)</span>
     </div>
+  </div>
+  <div class="panel">
+    <div class="row" style="justify-content: space-between">
+      <h2 style="margin:0">Миссия (клик точек на карте)</h2>
+      <span id="mission-status" class="muted">миссия не задана</span>
+    </div>
+    <div class="row" style="margin-top:8px">
+      <div><label class="small">Аппарат</label>
+        <select id="mission-target" onchange="onMissionTarget()"></select></div>
+      <div><label class="small">Высота z, м (NED: вниз +)</label>
+        <input id="mission-z" type="number" step="0.1" value="-2" size="6"></div>
+      <button class="act secondary" onclick="missionClear()">Очистить</button>
+    </div>
+    <table id="mission-table">
+      <thead><tr><th>№</th><th>x, м</th><th>y, м</th><th>z, м</th><th>порядок / удалить</th></tr></thead>
+      <tbody></tbody>
+    </table>
+    <div class="muted" id="mission-empty">
+      клик по карте добавляет точку (порядок кликов — порядок выполнения);
+      правка координат и удаление — в списке</div>
+    <div class="row" style="margin-top:10px">
+      <button class="act" onclick="missionUpload()">Залить</button>
+      <button class="act" onclick="missionStart()">Выполнить</button>
+      <button class="act secondary" onclick="missionCancel()">Стоп</button>
+      <span class="muted">заливка — транспорт миссий (сим-аппарат; позже MAVLink MISSION)</span>
+    </div>
+    <div class="muted" id="mission-note"></div>
   </div>
   <div class="panel">
     <h3>Объекты</h3>
@@ -381,8 +409,11 @@ function switchTab(name) {
     loadFleet();
     loadSysids();
     loadEvents();
+    loadMission();
     if (!fleetTimer) {
-      fleetTimer = setInterval(() => { loadFleet(); loadSysids(); loadEvents(); }, 1000);
+      fleetTimer = setInterval(() => {
+        loadFleet(); loadSysids(); loadEvents(); loadMission();
+      }, 1000);
     }
   } else if (fleetTimer) {
     clearInterval(fleetTimer);
@@ -771,11 +802,16 @@ function renderLinkResult(result) {
 
 let fleetTimer = null;
 let fleetCfgLoaded = false;
+let fleetCache = null;    // последний снимок карты (перерисовка оверлея миссии)
+let fleetViewCur = null;  // трансформ карты: клик (SVG) -> метры
 const FLEET_COLORS = ["#4db2ff", "#c792ea", "#f78c6c", "#7fdbca", "#e0b64c"];
 
 async function loadFleet() {
   try {
-    renderFleet(await api("/api/fleet"));
+    const f = await api("/api/fleet");
+    fleetCache = f;
+    renderFleet(f);
+    fillMissionTargets(f.vehicles || []);
   } catch (e) {
     $("fleet-note").textContent = "ошибка: " + e.message;
   }
@@ -809,6 +845,8 @@ function fleetView(f) {
     x0, x1, y0, y1, s, W, H,
     toX: (x) => W / 2 + (x - cx) * s,
     toY: (y) => H / 2 - (y - cy) * s,
+    fromX: (px) => cx + (px - W / 2) / s,
+    fromY: (py) => cy - (py - H / 2) / s,
   };
 }
 
@@ -821,6 +859,7 @@ function gridStep(span) {
 
 function renderFleet(f) {
   const v = fleetView(f);
+  fleetViewCur = v;
   const parts = [];
   const stroke = (x1, y1, x2, y2, color) =>
     parts.push('<line x1="' + x1 + '" y1="' + y1 + '" x2="' + x2 +
@@ -865,6 +904,24 @@ function renderFleet(f) {
     parts.push('<text x="' + (x + 12) + '" y="' + (y - 8) +
                '" fill="#4db2ff" font-size="11">' + esc(a.id) + "</text>");
   });
+
+  // точки миссии (клик по карте): пунктир + номера, текущая точка — ярче
+  const mm = missionOf($("mission-target").value);
+  if (mm && mm.points && mm.points.length) {
+    const pts = mm.points.map((p) => v.toX(p.x) + "," + v.toY(p.y));
+    if (pts.length > 1) {
+      parts.push('<polyline points="' + pts.join(" ") +
+                 '" fill="none" stroke="#e0b64c" stroke-dasharray="6 4" stroke-width="2"/>');
+    }
+    mm.points.forEach((p, i) => {
+      const x = v.toX(p.x), y = v.toY(p.y);
+      const active = mm.state === "executing" && mm.current === i;
+      parts.push('<circle cx="' + x + '" cy="' + y + '" r="' + (active ? 9 : 6) +
+                 '" fill="none" stroke="#e0b64c" stroke-width="2"/>');
+      parts.push('<text x="' + (x - 4) + '" y="' + (y + 4) +
+                 '" fill="#e0b64c" font-size="11">' + (i + 1) + "</text>");
+    });
+  }
 
   // треки + аппараты
   const vehicles = f.vehicles || [];
@@ -934,6 +991,168 @@ async function setFleetRole(name, role) {
   }
 }
 
+// ---------------------------------------------------------------- миссии (D3)
+
+let missionCache = [];        // миссии всех аппаратов (GET /api/mission)
+let missionRenderKey = "";    // список точек перерисовывается только при изменении
+
+function missionOf(target) {
+  return missionCache.find((m) => m.target === target) || null;
+}
+
+function missionReplace(mission) {
+  const i = missionCache.findIndex((m) => m.target === mission.target);
+  if (i < 0) missionCache.push(mission);
+  else missionCache[i] = mission;
+}
+
+const MISSION_STATES_RU = {
+  draft: "точки набраны (не залиты)", ready: "залита, ждёт «Выполнить»",
+  executing: "выполняется", completed: "выполнено", cancelled: "отменена",
+};
+
+function missionStatusText(m) {
+  if (!m) return "миссия не задана";
+  let text = MISSION_STATES_RU[m.state] || m.state;
+  if (m.state === "executing") text += " — точка " + (m.current + 1) + "/" + m.total;
+  if (m.state === "completed") text += " (" + m.total + "/" + m.total + " точек)";
+  return text;
+}
+
+async function loadMission() {
+  try {
+    const data = await api("/api/mission");
+    missionCache = data.missions || [];
+    renderMission();
+  } catch (e) {
+    $("mission-status").textContent = "ошибка: " + e.message;
+  }
+}
+
+function fillMissionTargets(vehicles) {
+  const sel = $("mission-target");
+  const prev = sel.value;
+  sel.innerHTML = (vehicles || []).map((veh) =>
+    '<option value="' + esc(veh.name) + '">' + esc(veh.name) + "</option>").join("");
+  if (prev) sel.value = prev;
+  if (!sel.value && vehicles && vehicles.length) sel.value = vehicles[0].name;
+}
+
+function onMissionTarget() {
+  missionRenderKey = "";
+  renderMission();
+}
+
+function renderMission() {
+  const target = $("mission-target").value;
+  const m = missionOf(target);
+  $("mission-status").textContent = missionStatusText(m);
+  const points = (m && m.points) || [];
+  const key = target + "|" + JSON.stringify(points) + "|" +
+    (m ? m.state + ":" + m.current : "");
+  if (key !== missionRenderKey) {
+    missionRenderKey = key;
+    document.querySelector("#mission-table tbody").innerHTML = points.map((p, i) => {
+      const active = m && m.state === "executing" && m.current === i;
+      return "<tr" + (active ? ' style="background:#22303f"' : "") + ">" +
+        "<td>" + (i + 1) + (active ? " ▶" : "") + "</td>" +
+        ["x", "y", "z"].map((k) =>
+          '<td><input type="number" step="0.1" size="6" value="' + p[k] +
+          '" onchange="missionEdit(' + i + ",'" + k + "', this.value)" +
+          '"></td>').join("") +
+        '<td><button class="act secondary" onclick="missionMove(' + i + ',-1)">↑</button> ' +
+        '<button class="act secondary" onclick="missionMove(' + i + ',1)">↓</button> ' +
+        '<button class="act secondary" onclick="missionDel(' + i + ')">✕</button></td></tr>';
+    }).join("");
+    $("mission-empty").style.display = points.length ? "none" : "block";
+    if (fleetCache) renderFleet(fleetCache);  // оверлей точек на карте
+  }
+}
+
+async function missionSetPoints(points) {
+  const target = $("mission-target").value;
+  if (!target) {
+    $("mission-status").textContent = "выберите аппарат для миссии";
+    return;
+  }
+  try {
+    const data = await api("/api/mission/points", {target: target, points: points});
+    missionReplace(data.mission);
+    renderMission();
+  } catch (e) {
+    $("mission-status").textContent = "ошибка: " + e.message;
+  }
+}
+
+function missionEdit(i, key, value) {
+  const m = missionOf($("mission-target").value);
+  const points = ((m && m.points) || []).map((p) => ({...p}));
+  points[i][key] = Number(value);
+  missionSetPoints(points);
+}
+
+function missionMove(i, dir) {
+  const m = missionOf($("mission-target").value);
+  const points = ((m && m.points) || []).map((p) => ({...p}));
+  const j = i + dir;
+  if (j < 0 || j >= points.length) return;
+  [points[i], points[j]] = [points[j], points[i]];
+  missionSetPoints(points);
+}
+
+function missionDel(i) {
+  const m = missionOf($("mission-target").value);
+  missionSetPoints(((m && m.points) || []).filter((_p, k) => k !== i));
+}
+
+function missionClear() {
+  missionSetPoints([]);
+}
+
+function onMapClick(e) {
+  if (!fleetViewCur) return;
+  const svg = $("fleet-svg");
+  const pt = svg.createSVGPoint();
+  pt.x = e.clientX;
+  pt.y = e.clientY;
+  const loc = pt.matrixTransform(svg.getScreenCTM().inverse());
+  const m = missionOf($("mission-target").value);
+  const points = ((m && m.points) || []).map((p) => ({...p}));
+  points.push({
+    x: Number(fleetViewCur.fromX(loc.x).toFixed(2)),
+    y: Number(fleetViewCur.fromY(loc.y).toFixed(2)),
+    z: Number($("mission-z").value || 0),
+  });
+  missionSetPoints(points);
+}
+
+async function missionUpload() {
+  const target = $("mission-target").value;
+  if (!target) return;
+  try {
+    missionReplace((await api("/api/mission/upload", {target: target})).mission);
+    renderMission();
+  } catch (e) { $("mission-status").textContent = "ошибка: " + e.message; }
+}
+
+async function missionStart() {
+  const target = $("mission-target").value;
+  if (!target) return;
+  try {
+    missionReplace((await api("/api/mission/start", {target: target})).mission);
+    renderMission();
+  } catch (e) { $("mission-status").textContent = "ошибка: " + e.message; }
+}
+
+async function missionCancel() {
+  const target = $("mission-target").value;
+  if (!target) return;
+  try {
+    missionReplace((await api("/api/mission/cancel", {target: target})).mission);
+    renderMission();
+  } catch (e) { $("mission-status").textContent = "ошибка: " + e.message; }
+}
+
 // ---------------------------------------------------------------- SysID + журнал событий (D4)
 
 let sysidsCache = [];
@@ -999,7 +1218,10 @@ async function setSysidRole(sysid, role) {
   }
 }
 
-const EVENT_KINDS_RU = {role: "роль", link: "связь", command: "команда", status: "статус"};
+const EVENT_KINDS_RU = {
+  role: "роль", link: "связь", command: "команда", status: "статус",
+  mission: "миссия",
+};
 
 let eventsBusy = false;  // защита от параллельных цепочек чтения
 
@@ -1093,12 +1315,14 @@ async function runConsole() {
 // ---------------------------------------------------------------- старт
 
 (async function init() {
+  $("fleet-svg").addEventListener("click", onMapClick);
   await loadStatus();
   await loadNodes();
   try { await loadNodeDetail(); } catch (e) { /* узлов пока нет */ }
   loadFleet();
   loadSysids();
   loadEvents();
+  loadMission();
 })();
 </script>
 </body>

@@ -77,7 +77,8 @@ class TestWebServer(unittest.TestCase):
         page = raw.decode()
         self.assertIn("<title>fleet", page)
         for marker in ("Дашборд", "Монитор", "Link test", "Консоль",
-                       "settings-form", "provision"):
+                       "settings-form", "provision",
+                       "Миссия", "mission-table", "Залить", "Выполнить"):
             self.assertIn(marker, page)
 
     def test_static_index_alias(self):
