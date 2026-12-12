@@ -47,7 +47,9 @@ TARGET = 0x0011
 IMAGE = bytes((i * 31 + 7) & 0xFF for i in range(5000))
 CHUNKS = -(-len(IMAGE) // ota.CHUNK_DATA)  # 22 чанка
 
-# Статусы OtaAccumulator (src/core/net/net_ota.hpp) — значения на проводе.
+# Статусы OtaAccumulator — ЗЕРКАЛО src/core/net/net_ota.hpp (сверка:
+# enum class Status: Ok=0, ErrBusy=1, ErrState=2, ErrSize=3, ErrOffset=4,
+# ErrCrc=5; Duplicate=6 — внутренний, на провод не кодируется).
 ST_OK, ST_BUSY, ST_STATE, ST_SIZE, ST_OFFSET, ST_CRC = range(6)
 ST_DUPLICATE = 6  # внутренний статус (после фикса)
 
@@ -144,9 +146,23 @@ class SimTarget:
         self.max_written = 0   # сколько Б реально принято (для проверок)
         self.end_reply = None  # кэш ответа FILE_END (после фикса)
         self.error_reported = False
+        self.end_requests = 0          # сколько END-запросов дошло до приложения
+        self.cache_responses = 0       # ответов из кэша (повторы END/чанков)
+        self.accepted = False          # образ принят, загрузка переключена
+        self.rebooted = False
+        self.reboot_after_end_requests = None  # None — ребут не моделировать
         self.link = None
         cfg = blimp_router.NetConfig(node_id=TARGET)
         self.router = blimp_router.Router(cfg, _TargetTransport(self))
+
+    def reboot(self) -> None:
+        """Перезагрузка узла: свежая сессия (кэш END и приём — с нуля).
+        accepted/max_written сохраняются (загрузка уже переключена)."""
+        self.acc = _Acc(legacy=self.legacy)
+        self.image = bytearray()
+        self.end_reply = None
+        self.error_reported = False
+        self.rebooted = True
 
     # -- эфир -> ядро -> OTA-обработчик (как recv_cb -> router -> ota_task)
     def on_air_frame(self, raw: bytes) -> None:
@@ -169,6 +185,8 @@ class SimTarget:
             self._handle_end(msg)
 
     def _handle_start(self, msg) -> None:
+        if self.accepted and not self.rebooted:
+            return  # образ принят, узел ждёт ребут — обмен не ведём
         if len(msg.data) != 9:
             self._respond(ST_SIZE, 0)
             return
@@ -194,6 +212,13 @@ class SimTarget:
             self.max_written = max(self.max_written, self.acc.written)
             self._respond(ST_OK, self.acc.written)
             return
+        if st == ST_STATE and not self.legacy:
+            # Вне сессии (ревью MAJOR-2): ErrState на провод не уходим —
+            # завершённая сессия: кэш, иначе молчим.
+            if self.end_reply is not None:
+                self._respond(*self.end_reply)
+                self.cache_responses += 1
+            return
         if st != ST_OK:
             self._report_error(st, self.acc.written)  # legacy: любой сбой
             return
@@ -202,13 +227,22 @@ class SimTarget:
         self._respond(ST_OK, self.acc.written)
 
     def _handle_end(self, msg) -> None:
+        self.end_requests += 1
+        if (self.reboot_after_end_requests is not None
+                and self.end_requests >= self.reboot_after_end_requests):
+            self.reboot()  # узел перезагрузился ДО обработки (свежая сессия)
         if self.end_reply is not None and not self.legacy:
             self._respond(*self.end_reply)  # повтор END — тем же (кэш)
+            self.cache_responses += 1
             return
         written = self.acc.written
         st = self.acc.end()
+        if st == ST_STATE and not self.legacy:
+            return  # END вне сессии — молчим (ревью MAJOR-2)
         self.end_reply = (st, written)
         self._respond(st, written)
+        if st == ST_OK:
+            self.accepted = True  # загрузка переключена (esp_ota_set_boot)
 
     # Ответ об ошибке — ОДИН за сессию, дальше молчание (report_error).
     def _report_error(self, st: int, written: int) -> None:
@@ -224,25 +258,32 @@ class ReverseLoss:
     """Потери обратного пути (target -> PC).
 
     drop_indices — явный план (калибровка под последний замер issue:
-    confirmed=2115 Б). p/burst_p/burst_len — случайные потери (seed):
-    одиночные ~0–1 из 16 + бёрсты (потолок очереди TX при встречном
-    трафике — несколько ответов умирают разом). Без seed — детерминированно.
+    confirmed=2115 Б). drop_if(raw) — правило по СОДЕРЖИМОМУ кадра
+    (надёжнее к сдвигам нумерации), срабатывает до срабатывания один раз
+    (одноразовость — забота замыкания). p/burst_p/burst_len — случайные
+    потери (seed): одиночные ~0–1 из 16 + бёрсты (потолок очереди TX при
+    встречном трафике — несколько ответов умирают разом). Без seed —
+    детерминированно.
     """
 
     def __init__(self, drop_indices=(), seed=None, p=0.0,
-                 burst_p=0.0, burst_len=(2, 5)) -> None:
+                 burst_p=0.0, burst_len=(2, 5), drop_if=None) -> None:
         self.drop_indices = set(drop_indices)
         self.rng = random.Random(seed)
         self.p = p
         self.burst_p = burst_p
         self.burst_len = burst_len
+        self.drop_if = drop_if
         self.count = 0       # сколько обратных кадров порождено
         self.dropped = 0
         self._burst_left = 0
 
-    def drop(self) -> bool:
+    def drop(self, raw: bytes) -> bool:
         self.count += 1
         if self.count in self.drop_indices:
+            self.dropped += 1
+            return True
+        if self.drop_if is not None and self.drop_if(raw):
             self.dropped += 1
             return True
         if self._burst_left > 0:
@@ -272,6 +313,7 @@ class SimLink:
         self.rx = bytearray()      # байты для PC (read)
         self.bridged = False
         self.forward = 0           # кадров PC->цель (прямой путь)
+        self.pc_end_requests = 0   # запросов FILE_END от PC (см. drop_if)
         self._parser = codec.StreamParser()
 
     # -- serial API
@@ -283,6 +325,9 @@ class SimLink:
             return len(data)
         for f in self._parser.feed(data):
             self.forward += 1
+            if (f.type == codec.MsgType.FILE_END and f.len == 0
+                    and f.src == 0):
+                self.pc_end_requests += 1
             self.target.on_air_frame(codec.encode_frame(f))
         return len(data)
 
@@ -302,7 +347,7 @@ class SimLink:
 
     # -- эфир -> PC (обратный путь: мост шлюза пишет кадр в UART)
     def from_air(self, raw: bytes) -> None:
-        if not self.loss.drop():
+        if not self.loss.drop(raw):
             self.rx += raw
 
 
@@ -354,10 +399,50 @@ def _last_progress(msgs: list[str]) -> str:
     return lines[-1] if lines else ""
 
 
+def _is_end_status(raw: bytes) -> bool:
+    """Ответ-статус FILE_END цели ([status][written]): прогресс и ответ END
+    на проводе неотличимы — различаются только контекстом обмена."""
+    f = codec.decode_frame(raw)
+    return (f is not None and f.src == TARGET
+            and f.type == codec.MsgType.FILE_END and f.len >= 5)
+
+
+def _drop_first_end_status(link):
+    """Ронять ПЕРВЫЙ ответ-статус после ухода запроса END — по содержимому
+    кадра, не по номеру (нумерация хрупка, ревью MAJOR-1)."""
+    state = {"dropped": False}
+
+    def rule(raw: bytes) -> bool:
+        if (not state["dropped"] and link.pc_end_requests > 0
+                and _is_end_status(raw)):
+            state["dropped"] = True
+            return True
+        return False
+
+    return rule
+
+
+def _drop_end_status_while(link, until_reboot: bool = False):
+    """Ронять ВСЕ ответы-статусы после ухода первого запроса END; при
+    until_reboot=True — только пока узел не перезагрузился (ответы свежего
+    узла пропускаем — иначе тест не поймает ложный отказ)."""
+
+    def rule(raw: bytes) -> bool:
+        if link.pc_end_requests == 0:
+            return False
+        if until_reboot and link.target.rebooted:
+            return False
+        return _is_end_status(raw)
+
+    return rule
+
+
 class TestStallPreFix(unittest.TestCase):
     """Воспроизведение зависания ДО фикса (legacy — прошивка и клиент до
     правок) на звене с потерями обратного пути. Калибровка: потеря кадра №21
-    = прогресс 9-го чанка (последний замер issue: confirmed=2115 Б)."""
+    — это прогресс 10-го чанка (0-based индекс 9); застревающий
+    confirmed=2115 Б = 9×235 — ПОСЛЕДНИЙ доставленный прогресс (9-го чанка,
+    индекс 8) — последний замер issue."""
 
     def test_stall_pre_fix_same_seq(self):
         # Повтор ТЕМ ЖЕ кадром (клиент до фикса): дедуп пере-ACK'ает, но
@@ -401,7 +486,8 @@ class TestFixed(unittest.TestCase):
 
     def test_fixed_send_wait_completes(self):
         # Тот же сценарий, что test_stall_pre_fix_same_seq (потеря обратного
-        # кадра №21 = прогресс 9-го чанка), но стек после фикса.
+        # кадра №21 = прогресс 10-го чанка; confirmed зависает на 2115 = 9×235),
+        # но стек после фикса.
         link = SimLink(SimTarget(), ReverseLoss(drop_indices={21}))
         msgs, err = _run(link, k_window=1)
         self.assertIsNone(err, err)
@@ -426,16 +512,58 @@ class TestFixed(unittest.TestCase):
         self.assertEqual(bytes(link.target.image), IMAGE)
 
     def test_end_status_lost_recovers(self):
-        # Потерян ответ-статус FILE_END: повтор END с новым seq — приёмник
-        # отвечает кэшем (идемпотентность END после фикса).
-        # Обратные кадры: 1=ACK_START, далее пары ACK/прогресс на чанки;
-        # первый ответ END — ровно следующий кадр после пар.
-        end_reply_idx = 2 * CHUNKS + 2
-        link = SimLink(SimTarget(), ReverseLoss(drop_indices={end_reply_idx}))
+        # Потерян ИМЕННО ОТВЕТ-статус END (не ACK запроса — ревью MAJOR-1:
+        # правило по содержимому кадра, не по номеру): повтор END с новым
+        # seq — приёмник отвечает кэшем, успех подтверждён вторым обменом.
+        link = SimLink(SimTarget(), ReverseLoss())
+        link.loss.drop_if = _drop_first_end_status(link)
         msgs, err = _run(link, k_window=4)
         self.assertIsNone(err, err)
         self.assertEqual(bytes(link.target.image), IMAGE)
-        self.assertGreaterEqual(link.loss.count, end_reply_idx)
+        self.assertTrue(link.target.accepted)            # загрузка переключена
+        self.assertGreaterEqual(link.target.end_requests, 2)   # END повторялся
+        self.assertGreaterEqual(link.target.cache_responses, 1)  # ответ кэшем
+
+    def test_end_lost_and_rebooted_honest_timeout(self):
+        # Ревью MAJOR-2: все ответы END потеряны, узел перезагрузился
+        # (свежая сессия) — повторы END не должны дать ЛОЖНЫЙ отказ
+        # «приёмник отверг образ»: свежий узел молчит (ErrState на провод
+        # не уходит), клиент даёт честное «нет FILE_END-статуса».
+        link = SimLink(SimTarget(), ReverseLoss())
+        link.loss.drop_if = _drop_end_status_while(link, until_reboot=True)
+        link.target.reboot_after_end_requests = 2
+        msgs, err = _run(link, k_window=4)
+        self.assertIsNotNone(err)
+        self.assertIn("нет FILE_END-статуса", err)   # честный таймаут
+        self.assertNotIn("отверг", err)              # НЕ ложный отказ
+        self.assertTrue(link.target.accepted)        # образ реально принят
+        self.assertTrue(link.target.rebooted)
+        self.assertEqual(link.target.max_written, len(IMAGE))
+
+    def test_late_progress_not_end_response(self):
+        # Ревью MAJOR-3: запоздалый прогресс дубля чанка [0][5000] на проводе
+        # неотличим от ответа END — не должен считаться ответом на END.
+        # Сценарий: прогресс уже лежит в буфере порта, ОТВЕТЫ END теряются —
+        # file_end обязан дать таймаут, а не ложный успех.
+        link = SimLink(SimTarget(), ReverseLoss())
+        link.loss.drop_if = _drop_end_status_while(link)
+        msgs: list[str] = []
+        with _fast_time():
+            link.write(b"bridge\n")  # мост, как в ota_update
+            sender = ota.OtaSender(ota.transports.SerialTransport(link),
+                                   TARGET, log=msgs.append)
+            sender.file_start(len(IMAGE), zlib.crc32(IMAGE) & 0xFFFFFFFF)
+            sender.transfer(IMAGE)
+            self.assertEqual(link.target.max_written, len(IMAGE))
+            # «запоздавший прогресс»: ответ дубля чанка уже в буфере порта
+            stale = codec.Frame(src=TARGET, dst=0, ttl=8,
+                                type=int(codec.MsgType.FILE_END))
+            stale.payload = struct.pack("<BI", 0, len(IMAGE))
+            link.rx += codec.encode_frame(stale)
+            with self.assertRaises(ota.OtaError) as cm:
+                sender.file_end()
+        self.assertIn("нет FILE_END-статуса", str(cm.exception))
+        self.assertNotIn("отверг", str(cm.exception))
 
 
 class TestStableOverLossyLink(unittest.TestCase):

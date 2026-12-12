@@ -68,7 +68,7 @@ class OtaSender:
         self.log = log
         self.seq = 0
         self.status_frame: codec.Frame | None = None  # пойманный FILE_END-статус
-        self.status_count = 0      # принято FILE_END-ответов (свежесть для END)
+        self.status_log: list[tuple[float, codec.Frame]] = []  # (время приёма, кадр)
         self.acked: set[int] = set()  # подтверждённые seq
 
     def _next_seq(self) -> int:
@@ -77,6 +77,7 @@ class OtaSender:
 
     def _drain(self) -> None:
         """Собрать входящее: ACK -> acked, FILE_END-статус/прогресс -> последний."""
+        now = time.time()
         for r in self.t.poll():
             if (r.type == codec.MsgType.ACK and r.src == self.target
                     and r.seq not in self.acked):
@@ -84,7 +85,7 @@ class OtaSender:
             elif (r.type == codec.MsgType.FILE_END and r.src == self.target
                     and r.len >= 5):
                 self.status_frame = r  # всегда самый свежий
-                self.status_count += 1
+                self.status_log.append((now, r))
 
     def _send_reliable(self, msg_type: int, payload: bytes) -> bool:
         """Отправить кадр и дождаться его ACK (окно: пока ждём — крутим drain)."""
@@ -186,28 +187,45 @@ class OtaSender:
     def file_end(self) -> tuple[int, int]:
         """END -> (статус, записано Б). Статус 0 — успех.
 
-        END повторяется С НОВЫМ seq, пока не придёт ответ-статус: ядро
-        пере-ACK'ает повтор с тем же seq, но статус приложения после потери
-        обратного кадра иначе не вернуть (issue #22). Приёмник идемпотентен:
-        повтор END отвечает тем же статусом (кэш до ребута).
-        """
-        base = self.status_count  # считаем только ответы ПОСЛЕ первого END
+        Успех подтверждается ВТОРЫМ ОБМЕНОМ (ревью MAJOR-3): на проводе
+        `[status][written]` неотличим от запоздавшего прогресса дубля чанка,
+        поэтому одиночного ответа мало. Считаются только ответы, пришедшие
+        ПОСЛЕ очередной отправки запроса (запоздалый прогресс, уже лежавший
+        в буфере порта, отбрасывается предварительным drain), а успех —
+        ответ на ПОДТВЕРЖДАЮЩИЙ запрос после первого. Запросы повторяются с
+        новым seq до ответа (приёмник идемпотентен: повтор END отвечает
+        кэшем тем же статусом)."""
+
+        def send_end() -> float:
+            seq = self._next_seq()
+            f = codec.Frame(src=PC_NODE_ID, dst=self.target, ttl=TTL,
+                            type=int(codec.MsgType.FILE_END), seq=seq)
+            f.need_ack = True
+            self.t.send_frame(codec.encode_frame(f))
+            return time.time()
+
+        self._drain()          # запоздалые ответы/прогресс — до запроса, stale
+        self.status_log.clear()
         deadline = time.time() + STATUS_TIMEOUT
-        next_send = 0.0
-        while time.time() < deadline and self.status_count == base:
-            if time.time() >= next_send:
-                seq = self._next_seq()
-                f = codec.Frame(src=PC_NODE_ID, dst=self.target, ttl=TTL,
-                                type=int(codec.MsgType.FILE_END), seq=seq)
-                f.need_ack = True
-                self.t.send_frame(codec.encode_frame(f))
-                next_send = time.time() + ACK_TIMEOUT
+        sent_at = send_end()
+        candidate: tuple[int, int] | None = None
+        while time.time() < deadline:
             self._drain()
+            fresh = [fr for (w, fr) in self.status_log if w > sent_at]
+            if fresh:
+                status, written = struct.unpack("<BI", fresh[-1].payload[:5])
+                if status != 0:
+                    raise OtaError(f"приёмник отверг образ: статус {status}, "
+                                   f"записано {written} Б")
+                if candidate is None or written != candidate[1]:
+                    candidate = (status, written)  # ещё не подтверждено
+                    sent_at = send_end()           # подтверждающий END
+                else:
+                    return status, written         # подтверждено вторым обменом
+            if time.time() - sent_at > ACK_TIMEOUT:
+                sent_at = send_end()   # ответа нет — повтор запроса
             time.sleep(0.02)
-        if self.status_count == base:
-            raise OtaError("нет FILE_END-статуса от узла")
-        status, written = struct.unpack("<BI", self.status_frame.payload[:5])
-        return status, written
+        raise OtaError("нет FILE_END-статуса от узла")
 
 
 def ota_update(gateway_port: str, target: int, image: bytes,
