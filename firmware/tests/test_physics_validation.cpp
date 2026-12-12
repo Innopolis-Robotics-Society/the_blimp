@@ -152,13 +152,43 @@ TEST(energy_conserved_in_isolated_system)
         max_dev = std::max(max_dev, std::fabs(e - e0));
     }
 
-    // Полная энергия не имеет векового дрейфа: отклонение ограничено
-    // ошибкой интегрирования (semi-implicit Euler).
-    CHECK(max_dev < 0.02 * e0);
-    CHECK_NEAR(total_energy(sim.state(), p), e0, 0.02 * e0);
+    // Полная энергия не имеет векового дрейфа: отклонение — только ошибка
+    // интегрирования (semi-implicit Euler, ~0.05% на этих параметрах).
+    // Без связывающего члена (момент Манка) в вращательном уравнении
+    // дрейф был бы ~1.4% — тест его ловит.
+    CHECK(max_dev < 0.002 * e0);
+    CHECK_NEAR(total_energy(sim.state(), p), e0, 0.002 * e0);
 }
 
-// 2. Диссипация: с сопротивлением/демпфированием энергия монотонно (по
+// 2. Энергия: сильная анизотропия добавленных масс — чувствительный
+// вариант к связывающему члену (момент Манка): без него дрейф ~90% за 30 с.
+TEST(energy_conserved_with_anisotropic_added_mass)
+{
+    Params p = isolated_params();
+    p.added_mass_x_kg = 0.0;
+    p.added_mass_y_kg = 3.0;
+    p.added_mass_z_kg = 0.0;
+
+    Physics sim(p);
+    sim.set_state(perturbed_state());
+
+    const double e0 = total_energy(sim.state(), p);
+    CHECK(e0 > 0.0);
+
+    double max_dev = 0.0;
+    for (int i = 0; i < 30000; ++i) {  // 30 с
+        sim.step(kDt);
+        const double e = total_energy(sim.state(), p);
+        max_dev = std::max(max_dev, std::fabs(e - e0));
+    }
+
+    // Только ошибка интегрирования (~0.3% на этих параметрах); при
+    // отсутствии момент Манка отклонение было бы ~90%.
+    CHECK(max_dev < 0.01 * e0);
+    CHECK_NEAR(total_energy(sim.state(), p), e0, 0.01 * e0);
+}
+
+// 3. Диссипация: с сопротивлением/демпфированием энергия монотонно (по
 // окнам) убывает и гаснет, система успокаивается в равновесии.
 TEST(energy_dissipates_with_drag)
 {
@@ -204,7 +234,7 @@ TEST(energy_dissipates_with_drag)
     CHECK(std::fabs(s.vz_mps) < 1e-3);
 }
 
-// 3. Равновесие: ЦП над ЦМ — маятник возвращает крен/тангаж к горизонту.
+// 4. Равновесие: ЦП над ЦМ — маятник возвращает крен/тангаж к горизонту.
 TEST(pendulum_returns_to_level)
 {
     Params p;
@@ -235,7 +265,7 @@ TEST(pendulum_returns_to_level)
     CHECK_NEAR(s.pitch_rate_rps, 0.0, 1e-3);
 }
 
-// 4. Равновесие: точка равновесия соответствует расчётной — тело
+// 5. Равновесие: точка равновесия соответствует расчётной — тело
 // ориентируется так, что ЦП строго над ЦМ (крен = atan2(cb_y, cb_z)).
 TEST(pendulum_equilibrium_matches_calculated_angle)
 {
@@ -271,7 +301,7 @@ TEST(pendulum_equilibrium_matches_calculated_angle)
     CHECK_NEAR(s.pitch_rate_rps, 0.0, 1e-3);
 }
 
-// 5. Маятник: при ЦП НИЖЕ ЦМ равновесие неустойчиво — наклон растёт
+// 6. Маятник: при ЦП НИЖЕ ЦМ равновесие неустойчиво — наклон растёт
 // (полярность маятника ЦМ/ЦП правильная).
 TEST(inverted_pendulum_is_unstable)
 {

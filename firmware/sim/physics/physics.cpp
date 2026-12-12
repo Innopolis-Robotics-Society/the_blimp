@@ -95,13 +95,17 @@ Vec3 mat3_vec(const double m[3][3], const Vec3 &v)
 }
 
 // Решение m * x = b (формула Крамера; тензор инерции должен быть
-// положительно определённым).
+// положительно определённым). Вырожденный тензор (det = 0) — нефизичные
+// параметры: даём нулевое ускорение вместо inf/NaN в состоянии.
 Vec3 mat3_solve(const double m[3][3], const Vec3 &b)
 {
     const double det =
         m[0][0] * (m[1][1] * m[2][2] - m[1][2] * m[2][1]) -
         m[0][1] * (m[1][0] * m[2][2] - m[1][2] * m[2][0]) +
         m[0][2] * (m[1][0] * m[2][1] - m[1][1] * m[2][0]);
+    if (det == 0.0) {
+        return {};
+    }
     const double inv = 1.0 / det;
     return {
         inv * ((m[1][1] * m[2][2] - m[1][2] * m[2][1]) * b.x +
@@ -269,7 +273,10 @@ void Physics::step(double dt_s)
         rotate_body_to_world(q, {acc_body.x + v_corr.x, acc_body.y + v_corr.y,
                                  acc_body.z + v_corr.z});
 
-    // Вращательное движение: (I + Ia) dw/dt = M - w x ((I + Ia) w).
+    // Вращательное движение: (I + Ia) dw/dt = M - w x ((I + Ia) w)
+    //   - v x ((m + a) v); последнее слагаемое — момент Манка, обязательная
+    // пара поступательному Кориолису при анизотропных добавленных массах
+    // (без него суммарная кинетическая энергия не сохраняется).
     const double im[3][3] = {
         {p.roll_inertia_kgm2 + p.added_inertia_roll_kgm2, p.inertia_xy_kgm2,
          p.inertia_xz_kgm2},
@@ -280,9 +287,11 @@ void Physics::step(double dt_s)
     };
     const Vec3 im_omega = mat3_vec(im, omega);
     const Vec3 m_corr = cross(omega, im_omega);
+    const Vec3 m_munk = cross(v_body, p_mom);  // v x ((m + a) v)
     const Vec3 acc_omega =
-        mat3_solve(im, {moment.x - m_corr.x, moment.y - m_corr.y,
-                        moment.z - m_corr.z});
+        mat3_solve(im, {moment.x - m_corr.x - m_munk.x,
+                        moment.y - m_corr.y - m_munk.y,
+                        moment.z - m_corr.z - m_munk.z});
 
     // Semi-implicit Euler: сначала скорости, затем позиции на новых скоростях.
     state_.vx_mps += acc_world.x * dt_s;
