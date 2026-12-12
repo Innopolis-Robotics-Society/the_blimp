@@ -123,8 +123,8 @@ class TestSysIdRegistry(unittest.TestCase):
 
     def test_sight_validation(self):
         for args in [(True, "gnd"), ("7", "gnd"), (2.5, "gnd"), (300, "gnd"),
-                     (-1, "gnd"), (None, "gnd"), (1, ""), (1, None), (1, 5),
-                     (1, "gnd", " " * 3), (1, "gnd", 42)]:
+                     (-1, "gnd"), (0, "gnd"), (None, "gnd"), (1, ""), (1, None),
+                     (1, 5), (1, "gnd", " " * 3), (1, "gnd", 42)]:
             with self.assertRaises(sysid.SysIdError, msg=args):
                 self.reg.sight(*args)
         for data in ["мусор", {"HEARTBEAT": 1}, {1: {}}, {"": {}}]:
@@ -136,7 +136,8 @@ class TestSysIdRegistry(unittest.TestCase):
         self.assertEqual(self.reg.snapshot()["sysids"][0]["sysid"], 7)
 
     def test_bind_validation(self):
-        for args in [(300, "air1"), (True, "air1"), (1, 42), (1, " ")]:
+        for args in [(300, "air1"), (0, "air1"), (True, "air1"), (1, 42),
+                     (1, " ")]:
             with self.assertRaises(sysid.SysIdError, msg=args):
                 self.reg.bind(*args)
 
@@ -180,6 +181,29 @@ class TestEventLog(unittest.TestCase):
                          [2, 3])
         self.assertEqual(self.log.snapshot(3)["events"], [])  # всё прочитано
         self.assertEqual(self.log.snapshot(3)["after"], 3)
+        self.assertFalse(self.log.snapshot(3)["reset"])
+        self.assertFalse(self.log.snapshot(0)["reset"])  # штатные курсы без reset
+
+    def test_snapshot_stale_cursor_resyncs(self):
+        """Регресс MAJOR-1: курсор чужого запуска -> reset и журнал с нуля
+        ОДНИМ ответом (восстановление без перечитываний/петель)."""
+        for i in range(3):
+            self.log.add("command", f"событие {i}")
+        snap = self.log.snapshot(999)  # после рестарта seq < старого курсора
+        self.assertTrue(snap["reset"])
+        self.assertEqual([e["seq"] for e in snap["events"]], [1, 2, 3])
+        self.assertEqual(snap["after"], 3)  # новый курсор уже в ответе
+        # с новым курсором — штатное чтение, повторного reset нет
+        snap = self.log.snapshot(snap["after"])
+        self.assertFalse(snap["reset"])
+        self.assertEqual(snap["events"], [])
+
+    def test_stale_cursor_on_empty_log(self):
+        # рестарт при пустом журнале: reset и пустой список — тоже без петель
+        snap = self.log.snapshot(42)
+        self.assertTrue(snap["reset"])
+        self.assertEqual(snap["events"], [])
+        self.assertEqual(snap["after"], 0)
 
     def test_limit_trims_oldest(self):
         log = eventlog.EventLog(limit=3, now=self.clock)

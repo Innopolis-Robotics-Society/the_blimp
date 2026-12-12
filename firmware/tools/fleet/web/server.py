@@ -26,7 +26,9 @@ SysID и журнал событий (D4; роли — через /api/fleet/rol
   GET  /api/sysids             — все SysID сети: роль/статус/источники/данные;
   POST /api/sysids/feed        — {sysid, source, name?, data?} наблюдение извне;
   POST /api/sysids/bind        — {sysid, name|null} привязка SysID к аппарату;
-  GET  /api/events?after=N     — журнал событий флота (инкрементально, с seq).
+  GET  /api/events?after=N     — журнал событий флота (инкрементально, с seq;
+                                 устаревший курсор чужого запуска -> reset=true
+                                 и журнал с начала одним ответом).
 
 Фронтенд — один файл static/index.html (HTML+CSS+JS без сборщика).
 """
@@ -94,6 +96,15 @@ class FleetHandler(BaseHTTPRequestHandler):
             raise BackendError("тело запроса — ожидается JSON-объект")
         return data
 
+    def _after(self, query: dict) -> int:
+        """Параметр after=N (курсор инкрементального чтения) -> int либо 400."""
+        raw = query.get("after", "0") or "0"
+        try:
+            return int(raw)
+        except ValueError as e:
+            raise BackendError(
+                f"after: ожидается целое число, получено {raw!r}") from e
+
     # -- маршруты
 
     def do_GET(self) -> None:  # noqa: N802 — API http.server
@@ -116,8 +127,8 @@ class FleetHandler(BaseHTTPRequestHandler):
                     query.get("target", "")))
             if route.startswith("/api/jobs/"):
                 job_id = route[len("/api/jobs/"):]
-                after = int(query.get("after", "0") or 0)
-                return self._ok(**self.server.backend.jobs.get(job_id).snapshot(after))
+                return self._ok(**self.server.backend.jobs.get(job_id)
+                                .snapshot(self._after(query)))
             if route == "/api/monitor/state":
                 return self._ok(**self.server.backend.monitor_state())
             if route == "/api/fleet":
@@ -125,8 +136,8 @@ class FleetHandler(BaseHTTPRequestHandler):
             if route == "/api/sysids":
                 return self._ok(**self.server.backend.sysid_state())
             if route == "/api/events":
-                after = int(query.get("after", "0") or 0)
-                return self._ok(**self.server.backend.events_state(after))
+                return self._ok(**self.server.backend.events_state(
+                    self._after(query)))
             return self._error(404, f"нет маршрута GET {route}")
         except BackendError as e:
             return self._error(400, str(e))

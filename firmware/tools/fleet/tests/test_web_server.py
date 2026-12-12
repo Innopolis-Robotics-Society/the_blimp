@@ -554,6 +554,45 @@ class TestSysIdEventsApi(unittest.TestCase):
         self.assertGreaterEqual(snap2["limit"], 1)  # лимит длины журнала
         self.assertEqual(snap2["dropped"], 0)
 
+    def test_events_stale_cursor_reset_flag(self):
+        """Регресс MAJOR-1: курсор чужого запуска сервера ресинхронизируется
+        ОДНИМ ответом (reset + журнал с начала + новый курсор)."""
+        code, data, _ = request(self.base + "/api/events?after=99999")
+        self.assertEqual(code, 200)
+        self.assertTrue(data["reset"])
+        self.assertTrue(data["events"])  # журнал отдан с начала — без перечитываний
+        self.assertTrue(all(e["seq"] <= data["after"] for e in data["events"]))
+        # с новым курсором — штатное чтение без reset
+        code, data2, _ = request(self.base + "/api/events?after=" +
+                                 str(data["after"]))
+        self.assertEqual(code, 200)
+        self.assertFalse(data2["reset"])
+        self.assertEqual(data2["events"], [])
+
+    def test_events_after_bad_400(self):
+        for url in ["/api/events?after=abc", "/api/events?after=-1",
+                    "/api/events?after=2.5"]:
+            code, data, _ = request(self.base + url)
+            self.assertEqual(code, 400, url)
+            self.assertFalse(data["ok"])
+            self.assertIn("after", data["error"])
+        # тот же курсор у работ — тоже JSON-400, а не 500
+        code, data, _ = request(self.base + "/api/jobs",
+                                {"kind": "flash", "target": "air1"})
+        self.assertEqual(code, 200)
+        code, data, _ = request(self.base + f"/api/jobs/{data['job']}?after=abc")
+        self.assertEqual(code, 400)
+        self.assertIn("after", data["error"])
+
+    def test_events_ui_recovery_single_pass(self):
+        """Регресс MAJOR-1 (фронтенд): восстановление курсора без рекурсии."""
+        code, _d, raw = request(self.base + "/")
+        self.assertEqual(code, 200)
+        script = raw.decode().split("<script>")[1]
+        self.assertNotIn("return loadEvents()", script)  # петли перечитываний нет
+        self.assertIn("data.reset", script)  # ресинхронизация по флагу сервера
+        self.assertIn("eventsAfter = data.after", script)
+
     def test_sysid_feed_bad_400(self):
         for body in [{"sysid": "x", "source": "bridge"},
                      {"sysid": 300, "source": "bridge"},

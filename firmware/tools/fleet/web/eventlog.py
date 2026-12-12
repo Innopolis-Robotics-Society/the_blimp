@@ -8,7 +8,10 @@
 только для отображения оператору), в тестах — FakeClock, без wall-clock
 в логике. Старые события отбрасываются по лимиту длины (счётчик dropped) —
 журнал не растёт бесконечно. Читается инкрементально (`snapshot(after)`),
-как лог работ: `?after=seq` отдаёт только новые события.
+как лог работ: `?after=seq` отдаёт только новые события. Курсор чужого
+запуска сервера (after больше текущего seq — seq растёт только вверх)
+распознаётся как устаревший: журнал отдаётся с начала с флагом `reset` —
+клиент ресинхронизируется ОДНИМ ответом, без перечитываний/петель.
 """
 
 from __future__ import annotations
@@ -73,12 +76,21 @@ class EventLog:
             self._trim()
 
     def snapshot(self, after: int = 0) -> dict:
-        """События с seq > after (инкрементальное чтение) + итоги журнала."""
+        """События с seq > after (инкрементальное чтение) + итоги журнала.
+
+        after больше текущего seq возможно только у курсора чужого запуска
+        сервера (после рестарта seq начинается с нуля): такой курсор
+        считается устаревшим, события отдаются с начала, в ответе
+        reset=True — клиент сбрасывает свой курсор/вид и берёт `after` из
+        ответа (одна ротация, без повторных запросов).
+        """
         if isinstance(after, bool) or not isinstance(after, int) or after < 0:
             raise EventLogError("after: целое число >= 0")
         with self._lock:
-            events = [dict(e) for e in self._events if e["seq"] > after]
-            return {"events": events, "after": self._seq,
+            reset = after > self._seq  # seq монотонно растёт — иначе не бывает
+            events = [dict(e) for e in self._events
+                      if e["seq"] > (0 if reset else after)]
+            return {"events": events, "after": self._seq, "reset": reset,
                     "dropped": self._dropped, "limit": self._limit}
 
     def _trim(self) -> None:

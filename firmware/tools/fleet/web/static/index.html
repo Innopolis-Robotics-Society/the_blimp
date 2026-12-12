@@ -1001,10 +1001,20 @@ async function setSysidRole(sysid, role) {
 
 const EVENT_KINDS_RU = {role: "роль", link: "связь", command: "команда", status: "статус"};
 
+let eventsBusy = false;  // защита от параллельных цепочек чтения
+
 async function loadEvents() {
+  if (eventsBusy) return;
+  eventsBusy = true;
   try {
     const data = await api("/api/events?after=" + eventsAfter);
-    if (data.after < eventsAfter) return loadEvents();  // сервер перезапущен
+    // Рестарт сервера: seq начинается с нуля, наш курсор чужой — сервер
+    // прислал reset и весь журнал одним ответом; вид/курсор — с нуля,
+    // без повторных запросов (одна ротация, петли невозможны).
+    if (data.reset) {
+      document.querySelector("#events-table tbody").innerHTML = "";
+      eventsAfter = 0;
+    }
     const rows = (data.events || []).map((e) =>
       "<tr><td class='muted'>" + esc(new Date(e.t * 1000).toLocaleTimeString()) +
       "</td><td>" + esc(EVENT_KINDS_RU[e.kind] || e.kind) +
@@ -1019,6 +1029,8 @@ async function loadEvents() {
   } catch (e) {
     $("events-empty").textContent = "ошибка: " + e.message;
     $("events-empty").style.display = "block";
+  } finally {
+    eventsBusy = false;
   }
 }
 

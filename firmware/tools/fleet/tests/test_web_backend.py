@@ -626,8 +626,8 @@ class TestSysIdBackend(unittest.TestCase):
         self.assertEqual(entry["status"], "no_data")  # данных ещё нет
 
     def test_sysid_feed_and_bind_bad(self):
-        for args in [("x", "gnd"), (300, "gnd"), (True, "gnd"), (1, ""),
-                     (1, None)]:
+        for args in [("x", "gnd"), (300, "gnd"), (0, "gnd"), (True, "gnd"),
+                     (1, ""), (1, None)]:
             with self.assertRaises(be.BackendError, msg=args):
                 self.backend.sysid_feed(*args)
         with self.assertRaises(be.BackendError):
@@ -695,6 +695,10 @@ class TestEventsBackend(unittest.TestCase):
             "роль air1: нет данных → ACTIVE",
             "роль air1: ACTIVE → STANDBY",   # передача: старый ACTIVE ушёл
             "роль air2: нет данных → ACTIVE"])
+        # аппарат без данных заведён действием оператора — не «получен статус»
+        statuses = [e["message"] for e in b.events_state()["events"]
+                    if e["kind"] == "status"]
+        self.assertIn("заведён на карте: air1 (нет данных)", statuses)
 
     def test_events_link_loss_and_restore(self):
         clock = FakeClock()
@@ -740,7 +744,29 @@ class TestEventsBackend(unittest.TestCase):
         snap = b.events_state(cursor)
         self.assertEqual([e["message"] for e in snap["events"]],
                          ["консоль: discover gnd"])
+        self.assertFalse(snap["reset"])
         self.assertEqual(b.events_state(snap["after"])["events"], [])
+
+    def test_events_stale_cursor_resyncs(self):
+        """Регресс MAJOR-1: устаревший курсор (чужой запуск сервера) -> reset
+        и журнал с начала ОДНИМ ответом — без повторных запросов/петель."""
+        b = be.FakeBackend(step_delay=0.0)
+        b.run_command(["doctor"])
+        b.run_command(["discover", "gnd"])
+        snap = b.events_state(999)  # seq после рестарта меньше старого курсора
+        self.assertTrue(snap["reset"])
+        self.assertEqual([e["message"] for e in snap["events"]],
+                         ["консоль: doctor", "консоль: discover gnd"])
+        self.assertEqual(snap["after"], 2)  # новый курсор уже в ответе
+        snap = b.events_state(snap["after"])  # дальше — штатное чтение
+        self.assertFalse(snap["reset"])
+        self.assertEqual(snap["events"], [])
+
+    def test_events_bad_cursor_rejected(self):
+        b = be.FakeBackend(step_delay=0.0)
+        for bad in (-1, 2.5, "0", True):
+            with self.assertRaises(be.BackendError, msg=bad):
+                b.events_state(bad)
 
 
 class TestRealBackendSysidAdapter(unittest.TestCase):

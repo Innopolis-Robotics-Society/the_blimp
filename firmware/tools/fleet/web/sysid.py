@@ -27,7 +27,7 @@ import threading
 import time
 
 DEFAULT_STALE_AFTER = 5.0
-MAX_SYSID = 255  # SysID в MAVLink — один байт
+MAX_SYSID = 255  # SysID в MAVLink — один байт (0 невалиден — не источник)
 
 
 class SysIdError(ValueError):
@@ -48,9 +48,9 @@ def _check_sysid(value) -> int:
     if isinstance(value, float) and value.is_integer():
         value = int(value)  # JSON: 42.0 -> 42
     if isinstance(value, bool) or not isinstance(value, int):
-        raise SysIdError(f"sysid: ожидается целое число 0..{MAX_SYSID}")
-    if not 0 <= value <= MAX_SYSID:
-        raise SysIdError(f"sysid: вне диапазона 0..{MAX_SYSID}")
+        raise SysIdError(f"sysid: ожидается целое число 1..{MAX_SYSID}")
+    if not 1 <= value <= MAX_SYSID:
+        raise SysIdError(f"sysid: вне диапазона 1..{MAX_SYSID}")
     return value
 
 

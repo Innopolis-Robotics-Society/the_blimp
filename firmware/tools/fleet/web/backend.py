@@ -474,9 +474,16 @@ class Backend:
         return snap
 
     def events_state(self, after: int = 0) -> dict:
-        """События журнала с seq > after (инкрементальное чтение, как у работ)."""
+        """События журнала с seq > after (инкрементальное чтение, как у работ).
+
+        Устаревший курсор (чужой запуск сервера) -> reset=True и журнал
+        с начала одним ответом — клиент ресинхронизируется без петель.
+        """
         self._flush_model_events()
-        return self.events.snapshot(after)
+        try:
+            return self.events.snapshot(after)
+        except eventlog.EventLogError as e:
+            raise BackendError(str(e)) from e
 
     def _log_event(self, kind: str, message: str,
                    target: str | None = None) -> None:
@@ -499,7 +506,12 @@ class Backend:
                                 f"роль {name}: {old or 'нет данных'} → {new or 'нет данных'}",
                                 name)
             elif old is None:
-                self._log_event("status", f"получен статус: {name} — {new}", name)
+                if new == "alive":
+                    self._log_event("status", f"получен статус: {name} — alive", name)
+                else:
+                    # заведён явным действием (роль) без данных — не «получен»
+                    self._log_event("status",
+                                    f"заведён на карте: {name} (нет данных)", name)
             elif new == "no_data":
                 self._log_event("link", f"потеря связи: {name} (нет данных)", name)
             else:
