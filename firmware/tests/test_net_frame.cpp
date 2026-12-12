@@ -102,7 +102,7 @@ TEST(encode_max_payload)
 
     uint8_t buf[kMaxFrameLen];
     const size_t n = encode_frame(f, buf, sizeof buf);
-    CHECK(n == kMaxFrameLen);
+    CHECK(n == kHeaderLen + kMaxPayload + kCrcLen);  // кадр v0 — до 253 Б
 
     Frame g;
     CHECK(decode_frame(buf, n, &g));
@@ -144,12 +144,17 @@ TEST(decode_rejects_corruption)
     CHECK(!decode_frame(buf, 0, &g));
     CHECK(!decode_frame(nullptr, n, &g));
 
-    // Версия != 0 — кадр отбрасывается.
-    std::memcpy(bad, buf, n);
-    bad[kOffVerFlags] = 0x40;
-    bad[n - 2] = static_cast<uint8_t>(crc16_ccitt_false(bad, kHeaderLen + 5) & 0xFF);
-    bad[n - 1] = static_cast<uint8_t>(crc16_ccitt_false(bad, kHeaderLen + 5) >> 8);
-    CHECK(!decode_frame(bad, n, &g));
+    // Версии 2..3 зарезервированы — кадр отбрасывается. (Миграция v1:
+    // версия 1 теперь валидна и разбирается как v1-раскладка — см.
+    // test_net_v1; поведение v0 для версии 0 не изменилось.)
+    for (uint8_t ver = 2; ver <= 3; ++ver) {
+        std::memcpy(bad, buf, n);
+        bad[kOffVerFlags] = static_cast<uint8_t>(ver << kVersionShift);
+        const uint16_t crc = crc16_ccitt_false(bad, kHeaderLen + 5);
+        bad[n - 2] = static_cast<uint8_t>(crc & 0xFF);
+        bad[n - 1] = static_cast<uint8_t>(crc >> 8);
+        CHECK(!decode_frame(bad, n, &g));
+    }
 }
 
 TEST(parser_single_frame)

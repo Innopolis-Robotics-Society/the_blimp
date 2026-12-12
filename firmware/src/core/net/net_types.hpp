@@ -20,11 +20,14 @@ constexpr uint8_t kSyncByte = 0xAA;
 // Полезная нагрузка кадра: 0..240 байт (ESP-NOW несёт <= 250 Б за пакет).
 constexpr size_t kMaxPayload = 240;
 
-constexpr size_t kHeaderLen = 11;                                      // sync..len
+constexpr size_t kHeaderLen = 11;                                      // v0: sync..len
+constexpr size_t kHeaderLenV1 = 13;                                    // v1: + next_hop
 constexpr size_t kCrcLen = 2;                                          // crc16, LE
-constexpr size_t kMaxFrameLen = kHeaderLen + kMaxPayload + kCrcLen;    // 253
+// Буферный потолок: самый длинный кадр — v1 (255 Б). Кадр v0 — до 253 Б
+// (kHeaderLen + kMaxPayload + kCrcLen); на проводе длина v0 не изменилась.
+constexpr size_t kMaxFrameLen = kHeaderLenV1 + kMaxPayload + kCrcLen;   // 255
 
-// Смещения полей заголовка (все многобайтовые поля — little-endian).
+// Смещения полей заголовка v0 (все многобайтовые поля — little-endian).
 constexpr size_t kOffSync = 0;
 constexpr size_t kOffVerFlags = 1;
 constexpr size_t kOffSrc = 2;
@@ -34,12 +37,28 @@ constexpr size_t kOffType = 7;
 constexpr size_t kOffSeq = 8;
 constexpr size_t kOffLen = 10;
 
-// ver/flags: [7..6] версия (0), [5] need_ack, [4] fragment, [3..0] резерв.
+// Смещения заголовка v1 (после dst добавлено next_hop, поля сдвинуты на +2).
+constexpr size_t kOffNextHopV1 = 6;
+constexpr size_t kOffTtlV1 = 8;
+constexpr size_t kOffTypeV1 = 9;
+constexpr size_t kOffSeqV1 = 10;
+constexpr size_t kOffLenV1 = 12;
+
+// Версии протокола (поле ver/flags).
+constexpr uint8_t kProtoVersion0 = 0;
+constexpr uint8_t kProtoVersion1 = 1;
+// Сентинел для Router::send: версия из NetConfig::proto_version.
+constexpr uint8_t kProtoVersionAuto = 0xFF;
+
+// ver/flags: [7..6] версия, [5] need_ack, [4] fragment,
+// v1: [3..2] класс QoS (TrafficClass), [1..0] резерв (v0: [3..0] резерв).
 constexpr uint8_t kVersionShift = 6;
 constexpr uint8_t kVersionMask = 0xC0;
 constexpr uint8_t kFlagNeedAck = 0x20;
 constexpr uint8_t kFlagFragment = 0x10;
-constexpr uint8_t kFlagReservedMask = 0x0F;
+constexpr uint8_t kFlagClassShift = 2;
+constexpr uint8_t kClassMask = 0x0C;
+constexpr uint8_t kFlagReservedMask = 0x03;
 
 // Адресация.
 constexpr uint16_t kNodeBase = 0x0000;       // база/земля
@@ -58,6 +77,8 @@ enum MsgType : uint8_t {
     kMsgChannelSwitch = 0x05,  // координация канала транспорта (см. net_node.hpp)
     kMsgRpcRequest = 0x06,     // удалённая консоль: запрос команды (net_node.hpp)
     kMsgRpcResponse = 0x07,    // удалённая консоль: ответ команды
+    kMsgTimeSyncReq = 0x08,    // синхронизация времени: запрос (net_timesync.hpp, v1)
+    kMsgTimeSyncResp = 0x09,   // синхронизация времени: ответ (net_timesync.hpp, v1)
     kMsgTelemetry = 0x10,   // потоковая телеметрия (best-effort)
     kMsgCommand = 0x11,     // команды (need_ack)
     kMsgMission = 0x12,     // части миссии (фрагментация, need_ack)
@@ -69,6 +90,42 @@ enum MsgType : uint8_t {
     kMsgReserved = 0x7F,
 };
 
+/* ==================== Классы трафика (QoS, v1) ==================== */
+
+// Классы трафика blimpnet (порядок = приоритет: 3 — самый срочный).
+// На проводе v1: биты [3..2] ver/flags. На v0-кадрах класс выводится из типа
+// (class_of_type) — одна и та же классификация на всех хопах.
+enum TrafficClass : uint8_t {
+    kBulk = 0,       // OTA/файлы/логи/миссии — дропаются первыми
+    kTelemetry = 1,  // телеметрия, PING/PONG, HELLO
+    kCommand = 2,    // RC/команды, RPC, CHANNEL_SWITCH, TIME_SYNC_*
+    kCritical = 3,   // ACK и критичное служебное
+};
+
+// Класс трафика по типу сообщения (см. docs/p2p-network.md, QoS v1).
+constexpr TrafficClass class_of_type(uint8_t type)
+{
+    switch (type) {
+        case kMsgAck:
+            return kCritical;
+        case kMsgCommand:
+        case kMsgRpcRequest:
+        case kMsgRpcResponse:
+        case kMsgChannelSwitch:
+        case kMsgTimeSyncReq:
+        case kMsgTimeSyncResp:
+            return kCommand;
+        case kMsgTelemetry:
+        case kMsgPing:
+        case kMsgPong:
+        case kMsgHello:
+        case kMsgEcho:
+            return kTelemetry;
+        default:
+            return kBulk;  // FILE_*, MISSION, LOG, резерв
+    }
+}
+
 /* ==================== Кадр ==================== */
 
 // Кадр blimpnet: поля 1:1 как на проводе (см. docs/p2p-network.md).
@@ -76,6 +133,8 @@ struct Frame {
     uint8_t ver_flags = 0;
     uint16_t src = 0;
     uint16_t dst = 0;
+    // v1: ближайший хоп (kNodeBroadcast — flood/fallback); в v0 не на проводе.
+    uint16_t next_hop = kNodeBroadcast;
     uint8_t ttl = 0;
     uint8_t type = 0;
     uint16_t seq = 0;
@@ -109,6 +168,22 @@ struct Frame {
         ver_flags = on ? static_cast<uint8_t>(ver_flags | kFlagFragment)
                        : static_cast<uint8_t>(ver_flags & static_cast<uint8_t>(~kFlagFragment));
     }
+
+    // Класс QoS (только v1-кадры: биты [3..2]; у v0 класс — из типа).
+    TrafficClass traffic_class() const
+    {
+        return version() == kProtoVersion1
+                   ? static_cast<TrafficClass>(
+                         (ver_flags & kClassMask) >> kFlagClassShift)
+                   : class_of_type(type);
+    }
+
+    void set_traffic_class(TrafficClass cls)
+    {
+        ver_flags = static_cast<uint8_t>(
+            (ver_flags & static_cast<uint8_t>(~kClassMask)) |
+            ((static_cast<uint8_t>(cls) << kFlagClassShift) & kClassMask));
+    }
 };
 
 /* ==================== Прикладной слой ==================== */
@@ -121,6 +196,7 @@ struct Message {
     uint16_t dst = 0;
     uint8_t type = 0;
     uint16_t seq = 0;             // seq кадра (для собранного — завершившего сборку)
+    uint8_t version = kProtoVersion0;  // версия протокола кадра (v0/v1)
     bool was_fragmented = false;
     const uint8_t *data = nullptr;
     size_t len = 0;
@@ -154,6 +230,8 @@ struct NetStats {
     uint32_t frag_sent = 0;      // отправлено фрагментов
     uint32_t frag_reassembled = 0;  // собрано сообщений из фрагментов
     uint32_t frag_dropped = 0;   // отсечено битых/протухших фрагментов
+    uint32_t nh_dropped = 0;     // v1: кадр не для нас как next-hop (не реле)
+    uint32_t qos_dropped = 0;    // QoS-очередь: отброшено при перегрузке
 };
 
 }  // namespace blimp::net

@@ -1,15 +1,19 @@
 # tools/blimpnet — Python-зеркало P2P-протокола blimpnet
 
 Байт-в-байт совместимо с C++ ядром `src/core/net/` (FC и ESP используют тот же
-кадр). Спецификация: `docs/p2p-network.md`.
+кадр — v0 и v1). Спецификация: `docs/p2p-network.md` (v0 и v1).
 
 ## Структура
 
 | Модуль | Что делает |
 |---|---|
-| `codec.py` | кадр, CRC-16/CCITT-FALSE, encode/decode, потоковый парсер (resync) |
+| `codec.py` | кадр (v0/v1), CRC-16/CCITT-FALSE, encode/decode, потоковый парсер (resync) |
 | `frag.py` | фрагментация/сборка сообщений > 240 байт |
-| `router.py` | flood+дедуп, ACK/повторы (3×500 мс), HELLO-соседи, статистика |
+| `router.py` | flood+дедуп, ACK/повторы (3×500 мс), HELLO-соседи; v1 — next-hop по таблице маршрутов |
+| `route.py` | таблица маршрутов v1 (next-hop, кандидаты, потеря соседа) |
+| `qos.py` | классы трафика v1 и TX-очередь с приоритетами (дропы Bulk первым) |
+| `timesync.py` | time sync v1: мастер/слейв, offset, outlier'ы, stale/step |
+| `auth.py` | аутентификация RPC v1: HMAC-SHA256-тег, anti-replay счётчики |
 | `memnet.py` | in-memory «эфир» для тестов/симуляции (Medium/Port/Fanout) |
 | `transports.py` | транспортные адаптеры: UDP (датаграмма = кадр), Serial (поток) |
 | `golden_vectors.py` | генератор golden-байтов для кросс-сверки с C++ |
