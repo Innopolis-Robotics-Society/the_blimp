@@ -71,6 +71,7 @@ class Message:
     dst: int
     type: int  # noqa: A003
     seq: int
+    version: int = 0  # версия протокола кадра (v0/v1)
     was_fragmented: bool = True
     data: bytes = b""
 
@@ -114,7 +115,8 @@ class Reassembler:
         del self._slots[key]
         self.assembled += 1
         return Message(
-            src=frame.src, dst=frame.dst, type=fh.type, seq=frame.seq, data=data
+            src=frame.src, dst=frame.dst, type=fh.type, seq=frame.seq,
+            version=frame.version, data=data
         )
 
     def tick(self, now_ms: int) -> None:

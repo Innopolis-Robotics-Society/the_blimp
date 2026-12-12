@@ -1,13 +1,19 @@
-"""blimpnet: роутер — flood+дедуп, ACK/повторы, фрагментация, соседи.
+"""blimpnet: роутер — flood+дедуп, ACK/повторы, фрагментация, соседи; v1 —
+next-hop маршрутизация по таблице маршрутов.
 
 Python-зеркало src/core/net/net_router.hpp (семантика 1:1): те же сценарии
 работают на базе/во флоте, что и на борту. Спецификация: docs/p2p-network.md.
 
-Модель: flood-маршрутизация; кадр с dst != свой форвардится всем соседям с
+Модель v0: flood-маршрутизация; кадр с dst != свой форвардится всем соседям с
 ttl-1; копия (src, seq) не доставляется приложению. Повтор кадра с need_ack
 форвардится и пере-ACK'ается (иначе ретрансмиссия не пройдёт через дедуп-реле
 — end-to-end надёжность multi-hop сломается). need_ack: получатель шлёт ACK
 (эхо seq); отправитель повторяет до ACK (3 передачи x 500 мс по умолчанию).
+
+v1 (NetConfig.proto_version = 1): unicast-кадры идут по таблице маршрутов
+(route.py): кадр адресуется next-hop'у, реле форвардит только кадры,
+адресованные ему; без маршрута — flood-fallback (next_hop = 0xFFFF). ACK идут
+в версии запроса. QoS-очередь в Python-роутере не зеркалируется (см. qos.py).
 """
 
 from __future__ import annotations
@@ -20,10 +26,14 @@ from .codec import (
     FLAG_NEED_ACK,
     MAX_PAYLOAD,
     NODE_BROADCAST,
+    PROTO_VERSION_0,
+    PROTO_VERSION_1,
+    PROTO_VERSION_AUTO,
     SEQ_INVALID,
     Frame,
     MsgType,
     StreamParser,
+    class_of_type,
     decode_frame,
     encode_frame,
 )
@@ -36,12 +46,14 @@ from .frag import (
     make_frag_payload,
     parse_frag_payload,
 )
+from .route import MAX_COST, MAX_ROUTES, RouteTable
 
 # 1:1 с src/core/net/net_router.hpp.
 MAX_PENDING = 8
 MAX_NEIGHBORS = 16
 DEDUP_CACHE_SIZE = 32
 NEIGHBOR_TIMEOUT_MS = 15000
+MAX_ADVERTISED_ROUTES = 8
 
 
 @dataclass
@@ -52,6 +64,7 @@ class NetConfig:
     ttl: int = 8                   # стартовый TTL исходящих кадров
     ack_attempts: int = 3          # всего передач кадра с need_ack (>=1)
     ack_timeout_ms: int = 500      # пауза между повторами
+    proto_version: int = PROTO_VERSION_0  # версия исходящих кадров (0/1)
 
 
 @dataclass
@@ -82,6 +95,7 @@ class NetStats:
     frag_sent: int = 0
     frag_reassembled: int = 0
     frag_dropped: int = 0
+    nh_dropped: int = 0   # v1: кадр не для нас как next-hop (не реле)
 
 
 class Router:
@@ -97,6 +111,7 @@ class Router:
         self._transport = transport
         self._parser = StreamParser()
         self._reassembler = Reassembler()
+        self.routes = RouteTable()  # таблица маршрутов (v1)
         self._seen: dict[tuple[int, int], int] = {}  # (src, seq) -> stamp
         self._seen_stamp = 0
         self._pending: list[dict] = []
@@ -108,11 +123,14 @@ class Router:
     # ==================== Передача ====================
 
     def send(self, dst: int, msg_type: int, payload: bytes = b"",
-             need_ack: bool = False) -> int:
-        """Отправляет сообщение (<= 240 байт) всем соседям (flood).
+             need_ack: bool = False,
+             version: int = PROTO_VERSION_AUTO) -> int:
+        """Отправляет сообщение (<= 240 байт) всем соседям (flood); в v1 —
+        по таблице маршрутов (next_hop кадра).
 
         Возвращает seq кадра или SEQ_INVALID (нет места под ACK/длина).
         Для broadcast need_ack игнорируется (ACK'али бы все получатели).
+        version: PROTO_VERSION_AUTO — из NetConfig.proto_version.
         """
         payload = bytes(payload)
         if len(payload) > MAX_PAYLOAD:
@@ -130,6 +148,7 @@ class Router:
             seq=self._take_seq(),
             payload=payload,
         )
+        self._fill_v1(frame, dst, version)
         raw = encode_frame(frame)
         if ack:
             self._start_pending(dst, frame.seq, raw)
@@ -137,12 +156,13 @@ class Router:
         return frame.seq
 
     def send_long(self, dst: int, msg_type: int, payload: bytes,
-                  need_ack: bool = False) -> int:
+                  need_ack: bool = False,
+                  version: int = PROTO_VERSION_AUTO) -> int:
         """Длинное сообщение (до 1024 байт): фрагментация. need_ack — каждый
         фрагмент со своим ACK. Возвращает seq последнего фрагмента."""
         payload = bytes(payload)
         if len(payload) <= MAX_PAYLOAD:
-            return self.send(dst, msg_type, payload, need_ack)
+            return self.send(dst, msg_type, payload, need_ack, version)
         if not payload or len(payload) > MAX_MESSAGE_LEN:
             return SEQ_INVALID
         total = frag_count(len(payload))
@@ -163,6 +183,7 @@ class Router:
                 seq=self._take_seq(),
                 payload=make_frag_payload(msg_type, payload, idx),
             )
+            self._fill_v1(frame, dst, version)
             raw = encode_frame(frame)
             if ack:
                 self._start_pending(dst, frame.seq, raw)
@@ -172,8 +193,28 @@ class Router:
         return last_seq
 
     def send_hello(self, role: int, app_ver: int) -> int:
-        """HELLO (broadcast): «я тут, моя роль/версия»."""
-        return self.send(NODE_BROADCAST, MsgType.HELLO, bytes([role & 0xFF, app_ver & 0xFF]))
+        """HELLO (broadcast): «я тут, моя роль/версия». В v1 HELLO несёт
+        рекламацию прямых маршрутов (dst, cost=1)."""
+        version = self._resolved_version(PROTO_VERSION_AUTO)
+        payload = bytes([role & 0xFF, app_ver & 0xFF])
+        if version == PROTO_VERSION_1:
+            ads = bytearray([version, 0])
+            written = 0
+            for i in range(MAX_ROUTES):
+                if written >= MAX_ADVERTISED_ROUTES:
+                    break
+                route = self.routes.route(i)
+                if route is None:
+                    break
+                dst, _nh, cost = route
+                if cost != 1:
+                    continue  # рекламируем только прямые маршруты (2 хопа)
+                ads += dst.to_bytes(2, "little") + bytes([cost])
+                written += 1
+            ads[1] = written
+            payload += bytes(ads)
+        return self.send(NODE_BROADCAST, MsgType.HELLO, payload,
+                         version=version)
 
     # ==================== Приём ====================
 
@@ -220,6 +261,8 @@ class Router:
         self._reassembler.tick(now_ms)
         for node_id in [k for k, n in self._neighbors.items()
                         if now_ms - n.last_seen_ms > NEIGHBOR_TIMEOUT_MS]:
+            # Потеря соседа: маршруты через него отбрасываются (v1: пересчёт).
+            self.routes.invalidate_neighbor(node_id)
             del self._neighbors[node_id]
 
     # ==================== Состояние/отладка ====================
@@ -246,6 +289,11 @@ class Router:
         to_self = f.dst == self.cfg.node_id
         broadcast = f.dst == NODE_BROADCAST
 
+        # v1: чужой unicast ретранслируем, только если адресован нам как
+        # next-hop (или flood-маркер 0xFFFF).
+        relay_allowed = (f.version != PROTO_VERSION_1 or
+                         f.next_hop in (self.cfg.node_id, NODE_BROADCAST))
+
         # ACK на свой кадр: закрыть повтор, не доставлять и не форвардить.
         if f.type == MsgType.ACK and to_self:
             self._mark_seen(f.src, f.seq)
@@ -255,7 +303,7 @@ class Router:
         if self._seen_key(f.src, f.seq):
             self.stats.dup_dropped += 1
             # Дубликат — но повтор need_ack: пере-ACK / форвард (см. док).
-            if f.need_ack:
+            if f.need_ack and relay_allowed:
                 if to_self:
                     self._send_ack(f)
                 else:
@@ -283,23 +331,50 @@ class Router:
                     self.stats.frag_reassembled += 1
             else:
                 out.append(Message(src=f.src, dst=f.dst, type=f.type, seq=f.seq,
-                                   was_fragmented=False, data=bytes(f.payload)))
+                                   version=f.version, was_fragmented=False,
+                                   data=bytes(f.payload)))
                 self.stats.delivered += 1
         if not to_self:
-            self._forward(f)  # чужой или broadcast — дальше по сети
+            if relay_allowed:
+                self._forward(f)  # чужой или broadcast — дальше по сети
+            else:
+                self.stats.nh_dropped += 1  # v1: следующий хоп — не мы
+
+    def _route_next_hop(self, dst: int) -> int:
+        """Выбор next-hop по таблице; NODE_BROADCAST — flood-fallback."""
+        route = self.routes.next_hop(dst)
+        return route[0] if route else NODE_BROADCAST
+
+    def _fill_v1(self, f: Frame, dst: int, version: int) -> None:
+        """Дозаполняет v1-поля кадра (версия, класс QoS, next_hop)."""
+        f.version = self._resolved_version(version)
+        if f.version != PROTO_VERSION_1:
+            return
+        f.traffic_class = class_of_type(f.type)
+        f.next_hop = NODE_BROADCAST if dst == NODE_BROADCAST \
+            else self._route_next_hop(dst)
+
+    def _resolved_version(self, version: int) -> int:
+        return self.cfg.proto_version if version == PROTO_VERSION_AUTO \
+            else version
 
     def _forward(self, f: Frame) -> None:
         if f.ttl <= 1:
             self.stats.ttl_dropped += 1
             return
-        g = Frame(ver_flags=f.ver_flags, src=f.src, dst=f.dst, ttl=f.ttl - 1,
-                  type=f.type, seq=f.seq, payload=bytes(f.payload))
+        g = Frame(ver_flags=f.ver_flags, src=f.src, dst=f.dst,
+                  next_hop=f.next_hop, ttl=f.ttl - 1, type=f.type, seq=f.seq,
+                  payload=bytes(f.payload))
+        if g.version == PROTO_VERSION_1:
+            g.next_hop = self._route_next_hop(g.dst)
         if self._transmit(encode_frame(g)):
             self.stats.forwarded += 1
 
     def _send_ack(self, f: Frame) -> None:
+        # Ответ идёт в ВЕРСИИ запроса (v0-отправитель не поймёт кадр v1).
         ack = Frame(src=self.cfg.node_id, dst=f.src, ttl=self.cfg.ttl,
                     type=MsgType.ACK, seq=f.seq)
+        self._fill_v1(ack, f.src, f.version)
         if self._transmit(encode_frame(ack)):
             self.stats.ack_sent += 1
 
@@ -323,6 +398,22 @@ class Router:
         if len(self._neighbors) > MAX_NEIGHBORS:
             oldest = min(self._neighbors, key=lambda k: self._neighbors[k].last_seen_ms)
             del self._neighbors[oldest]
+
+        # Маршрутизация v1: только из HELLO, полученных напрямую
+        # (ttl == начальному); схема — [role][app_ver][ver=1][count][ads].
+        if f.ttl != self.cfg.ttl:
+            return
+        self.routes.learn(f.src, f.src, 1)
+        if f.version == PROTO_VERSION_1 and f.len >= 4 and f.payload[2] == PROTO_VERSION_1:
+            count = f.payload[3]
+            if 4 + count * 3 <= f.len:
+                for i in range(count):
+                    off = 4 + i * 3
+                    dst = f.payload[off] | (f.payload[off + 1] << 8)
+                    cost = f.payload[off + 2]
+                    if dst != self.cfg.node_id:
+                        self.routes.learn(dst, f.src,
+                                          cost + 1 if cost < MAX_COST else MAX_COST)
 
     def _seen_key(self, src: int, seq: int) -> bool:
         return (src, seq) in self._seen

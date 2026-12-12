@@ -12,8 +12,10 @@ _ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__
 if _ROOT not in sys.path:
     sys.path.insert(0, _ROOT)
 
-from tools.blimpnet.codec import Frame, MsgType, encode_frame
+from tools.blimpnet.auth import rpc_auth_tag
+from tools.blimpnet.codec import Frame, MsgType, TrafficClass, encode_frame
 from tools.blimpnet.frag import make_frag_payload
+from tools.blimpnet.timesync import make_time_sync_response
 
 # Поля векторов — ДОЛЖНЫ совпадать с tests/test_net_golden.cpp и
 # tools/blimpnet/tests/test_golden.py.
@@ -60,6 +62,50 @@ VECTOR_ACK = {
     "payload": b"",
 }
 
+# --- v1 (версия кадра = 1, заголовок 13 Б с next_hop) ---
+
+VECTOR_V1_ROUTED = {
+    # v1 + need_ack + класс Command (биты [3..2] = 2): ver_flags = 0x68.
+    "ver_flags": 0x68,
+    "src": 0x0001,
+    "dst": 0x0003,
+    "next_hop": 0x0002,
+    "ttl": 6,
+    "type": MsgType.COMMAND,
+    "seq": 0x0007,
+    "payload": bytes([0x01, 0x02, 0x03]),
+}
+
+VECTOR_V1_TIMESYNC_RESP = {
+    # v1 + класс Command: ver_flags = 0x48.
+    "ver_flags": 0x48,
+    "src": 0x0000,
+    "dst": 0x0001,
+    "next_hop": 0x0001,
+    "ttl": 8,
+    "type": MsgType.TIME_SYNC_RESP,
+    "seq": 0x0005,
+    "payload": make_time_sync_response(0x00001000, 0x00002000, 0x00002001),
+}
+
+# Ключ для RPC-вектора: key[i] = i (0x00..0x1f).
+VECTOR_V1_KEY = bytes(range(32))
+
+VECTOR_V1_RPC_REQUEST = {
+    # v1 + класс Command: ver_flags = 0x48. payload = [req_id=7][counter=1 LE]
+    # [tag 8 Б = HMAC-SHA256(key, 07 01 00 00 00 || "info")[:8]]["info"].
+    "ver_flags": 0x48,
+    "src": 0x0002,
+    "dst": 0x0001,
+    "next_hop": 0x0001,
+    "ttl": 4,
+    "type": MsgType.RPC_REQUEST,
+    "seq": 0x0009,
+    "payload": bytes([7, 1, 0, 0, 0])
+    + rpc_auth_tag(VECTOR_V1_KEY, 7, 1, b"info")
+    + b"info",
+}
+
 
 def _hex(data: bytes) -> str:
     return "".join(f"\\x{b:02x}" for b in data)
@@ -71,11 +117,18 @@ def main() -> None:
         ("COMMAND_ACKED", VECTOR_COMMAND_ACKED),
         ("MISSION_FRAGMENT", VECTOR_MISSION_FRAGMENT),
         ("ACK", VECTOR_ACK),
+        ("V1_ROUTED", VECTOR_V1_ROUTED),
+        ("V1_TIMESYNC_RESP", VECTOR_V1_TIMESYNC_RESP),
+        ("V1_RPC_REQUEST", VECTOR_V1_RPC_REQUEST),
     ]:
         raw = encode_frame(Frame(**v))
         print(f"{name} golden (hex, {len(raw)} байт):")
         print(_hex(raw))
         print()
+
+    print("V1_RPC_AUTH_TAG (hex):")
+    print(_hex(rpc_auth_tag(VECTOR_V1_KEY, 7, 1, b"info")))
+    print()
 
     # Справочно: payload фрагментов сообщения "123456789..." не нужен,
     # проверяем сам формат заголовка фрагмента.

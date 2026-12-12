@@ -1,8 +1,8 @@
 #pragma once
 
-// blimpnet: служебная логика узла над роутером — HELLO-маяк по расписанию
-// и авто-ответ PING -> PONG. Общая для FC, ESP и базы.
-// Спецификация: docs/p2p-network.md (типы 0x01..0x03).
+// blimpnet: служебная логика узла над роутером — HELLO-маяк по расписанию,
+// авто-ответ PING -> PONG, CHANNEL_SWITCH и time sync (v1, мастер/слейв).
+// Общая для FC, ESP и базы. Спецификация: docs/p2p-network.md (типы 0x01..0x09).
 //
 // ECHO (0x7E) здесь НЕ обрабатывается: авто-эхо зациклилось бы (ответ
 // потребляется отправителем и порождает новый запрос) — ECHO ведёт
@@ -12,6 +12,7 @@
 // те же контракты, что у Router::tick (монотонные мс, wraparound учтён).
 
 #include "core/net/net_router.hpp"
+#include "core/net/net_timesync.hpp"
 
 namespace blimp::net {
 
@@ -127,6 +128,11 @@ public:
         uint8_t role = 0;              // роль узла (в HELLO)
         uint8_t app_ver = 0;           // версия прошивки (в HELLO)
         uint32_t hello_period_ms = 5000;
+        // Time sync (v1, net_timesync.hpp): kNodeBroadcast — выключено;
+        // == node id этого узла — я мастер (отвечаю на запросы); иначе —
+        // слейв: опрашиваю time_master_id раз в time_sync_period_ms.
+        uint16_t time_master_id = kNodeBroadcast;
+        uint32_t time_sync_period_ms = 1000;
     };
 
     NodeApp(Router &router, const Config &cfg) : router_(router), cfg_(cfg) {}
@@ -148,7 +154,9 @@ public:
     bool on_message(const Message &msg)
     {
         if (msg.type == kMsgPing) {
-            router_.send(msg.src, kMsgPong, msg.data, msg.len);
+            // Ответ — в версии запроса (смежные сети v0/v1).
+            router_.send(msg.src, kMsgPong, msg.data, msg.len, false,
+                         msg.version);
             return true;
         }
         if (msg.type == kMsgChannelSwitch) {
@@ -160,30 +168,80 @@ public:
             }
             return true;  // потребляется узлом, приложению не доставляется
         }
+        if (msg.type == kMsgTimeSyncReq && is_time_master()) {
+            uint32_t t1 = 0;
+            if (parse_time_sync_request(msg.data, msg.len, t1)) {
+                uint8_t buf[kTimeSyncRespLen];
+                // t2/t3 — время узла на момент приёма/ответа (шаг tick).
+                const size_t n = make_time_sync_response(
+                    buf, sizeof buf, t1, now_ms_, now_ms_);
+                router_.send(msg.src, kMsgTimeSyncResp, buf, n, false,
+                             msg.version);
+            }
+            return true;  // потребляется узлом (служебное)
+        }
+        if (msg.type == kMsgTimeSyncResp && is_time_slave()) {
+            time_sync_.on_response(msg.data, msg.len, now_ms_);
+            return true;  // потребляется узлом (служебное)
+        }
         return false;
     }
 
     // Отправка HELLO по расписанию: первый — сразу при первом tick(),
-    // дале — раз в hello_period_ms. true — отправлен.
+    // дале — раз в hello_period_ms. Слайв time sync — запрос к мастеру
+    // раз в time_sync_period_ms. true — отправлено хоть что-то.
     bool tick(uint32_t now_ms)
     {
+        now_ms_ = now_ms;
+        bool sent = false;
         if (!started_ || now_ms - last_hello_ms_ >= cfg_.hello_period_ms) {
             started_ = true;
             last_hello_ms_ = now_ms;
-            return router_.send_hello(cfg_.role, cfg_.app_ver) != kSeqInvalid;
+            sent = router_.send_hello(cfg_.role, cfg_.app_ver) != kSeqInvalid;
         }
-        return false;
+        if (is_time_slave() &&
+            (!sync_started_ ||
+             now_ms - last_sync_req_ms_ >= cfg_.time_sync_period_ms)) {
+            sync_started_ = true;
+            last_sync_req_ms_ = now_ms;
+            uint8_t buf[kTimeSyncReqLen];
+            const size_t n = time_sync_.make_request(buf, sizeof buf, now_ms);
+            if (n > 0) {
+                sent = router_.send(cfg_.time_master_id, kMsgTimeSyncReq, buf,
+                                    n) != kSeqInvalid || sent;
+            }
+        }
+        return sent;
     }
 
     void set_role(uint8_t role) { cfg_.role = role; }
     void set_app_ver(uint8_t ver) { cfg_.app_ver = ver; }
     const Config &config() const { return cfg_; }
 
+    // Клиент синхронизации времени (слейв); у мастера offset == 0.
+    const TimeSyncClient &time_sync() const { return time_sync_; }
+
+    bool is_time_master() const
+    {
+        return cfg_.time_master_id != kNodeBroadcast &&
+               cfg_.time_master_id == router_.node_id();
+    }
+
+    bool is_time_slave() const
+    {
+        return cfg_.time_master_id != kNodeBroadcast &&
+               cfg_.time_master_id != router_.node_id();
+    }
+
 private:
     Router &router_;
     Config cfg_;
+    uint32_t now_ms_ = 0;
     uint32_t last_hello_ms_ = 0;
     bool started_ = false;
+    uint32_t last_sync_req_ms_ = 0;
+    bool sync_started_ = false;
+    TimeSyncClient time_sync_;
     ChannelSwitchFn ch_fn_ = nullptr;
     void *ch_ctx_ = nullptr;
 };

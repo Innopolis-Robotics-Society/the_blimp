@@ -154,6 +154,7 @@ public:
         message_.dst = f.dst;
         message_.type = fh.type;
         message_.seq = f.seq;
+        message_.version = f.version();
         message_.was_fragmented = true;
         message_.data = slot->data;
         message_.len = slot->len;

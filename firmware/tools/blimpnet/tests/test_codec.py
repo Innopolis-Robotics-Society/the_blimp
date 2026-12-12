@@ -6,8 +6,9 @@ from tools.blimpnet.codec import (
     FLAG_FRAGMENT,
     FLAG_NEED_ACK,
     HEADER_LEN,
-    MAX_FRAME_LEN,
+    MAX_FRAME_LEN_V0,
     MAX_PAYLOAD,
+    VERSION_SHIFT,
     Frame,
     MsgType,
     StreamParser,
@@ -56,7 +57,7 @@ class TestEncodeDecode(unittest.TestCase):
         payload = bytes(i & 0xFF for i in range(MAX_PAYLOAD))
         f = Frame(src=2, dst=3, ttl=4, type=MsgType.LOG, seq=0x1234, payload=payload)
         raw = encode_frame(f)
-        self.assertEqual(len(raw), MAX_FRAME_LEN)
+        self.assertEqual(len(raw), MAX_FRAME_LEN_V0)  # кадр v0 — до 253 Б
         self.assertEqual(decode_frame(raw).payload, payload)
 
     def test_encode_rejects_oversize(self):
@@ -80,12 +81,15 @@ class TestEncodeDecode(unittest.TestCase):
         self.assertIsNone(decode_frame(bytes(raw) + b"\x00"))
         self.assertIsNone(decode_frame(b""))
 
-    def test_decode_rejects_bad_version(self):
-        raw = bytearray(encode_frame(sample_frame()))
-        raw[1] = 0x40  # версия 1
-        crc = crc16_ccitt_false(bytes(raw[:-2]))
-        raw[-2:] = crc.to_bytes(2, "little")
-        self.assertIsNone(decode_frame(bytes(raw)))
+    def test_decode_rejects_reserved_version(self):
+        # Миграция v1: версия 1 теперь валидна (v1-раскладка — см.
+        # test_v1_codec); версии 2..3 зарезервированы и отбрасываются.
+        for ver in (2, 3):
+            raw = bytearray(encode_frame(sample_frame()))
+            raw[1] = ver << VERSION_SHIFT
+            crc = crc16_ccitt_false(bytes(raw[:-2]))
+            raw[-2:] = crc.to_bytes(2, "little")
+            self.assertIsNone(decode_frame(bytes(raw)))
 
     def test_flags(self):
         f = Frame()
