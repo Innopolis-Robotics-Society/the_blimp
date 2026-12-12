@@ -12,6 +12,7 @@
 // SysID борта — BLIMP_SYSID, CompID — MAV_COMP_ID_AUTOPILOT1.
 // Чистое ядро: без HAL/POSIX/stdio, без динамической памяти.
 
+#include "core/mavlink/params.hpp"
 #include "core/rc/crsf.hpp"
 
 #include <cstddef>
@@ -143,6 +144,11 @@ public:
     // отбрасывается. Отправляется encode_due() с приоритетом над периодикой.
     void log_status(uint8_t severity, const char *text);
 
+    // Таблица параметров FC (стандартный протокол MAVLink PARAM_*: ADR-0005,
+    // одинаково достижим через USB и blimpnet). nullptr — параметры не
+    // обслуживаются (запросы игнорируются). Хранение — RAM (см. params.hpp).
+    void set_params(ParamTable *table) { params_ = table; }
+
     /* ==================== Передача ==================== */
 
     // Кодирует ровно одно сообщение телеметрии, «должное» по рейт-планировщику
@@ -166,6 +172,13 @@ private:
     // команды — наружу. Всегда ставит COMMAND_ACK в очередь отправки.
     Event handle_command_long(const mavlink_command_long_t &c);
 
+    // PARAM_*: PARAM_REQUEST_LIST — потоковая выдача всех PARAM_VALUE;
+    // PARAM_REQUEST_READ — один PARAM_VALUE (по индексу/имени); PARAM_SET —
+    // запись (с зажимом диапазона) + PARAM_VALUE-эхо. Неизвестное имя на
+    // READ молчит (по спеке), на SET молчит тоже.
+    void handle_param_request_read(const mavlink_param_request_read_t &r);
+    void handle_param_set(const mavlink_param_set_t &s);
+
     // Кодирование отдельных сообщений; возвращает число байт (0 — cap мал).
     size_t encode_heartbeat(const Telemetry &t, uint8_t *out, size_t cap);
     size_t encode_sys_status(const Telemetry &t, uint8_t *out, size_t cap);
@@ -176,6 +189,7 @@ private:
     size_t encode_uwb_status(const Telemetry &t, uint8_t *out, size_t cap);
     size_t encode_command_ack(uint8_t *out, size_t cap);
     size_t encode_statustext(uint8_t *out, size_t cap);
+    size_t encode_param_value(uint16_t index, uint8_t *out, size_t cap);
 
     // Сериализация: 0 при cap < kMaxFrameLen.
     size_t to_buffer(const mavlink_message_t &msg, uint8_t *out, size_t cap);
@@ -201,6 +215,13 @@ private:
     bool ack_pending_ = false;
     uint16_t ack_command_ = 0;
     uint8_t ack_result_ = 0;
+
+    // Параметры (PARAM_*): одиночный ответ + потоковая выдача списка.
+    ParamTable *params_ = nullptr;
+    bool param_value_pending_ = false;  // одиночный PARAM_VALUE (READ/SET)
+    uint16_t param_value_index_ = 0;
+    bool param_list_active_ = false;    // PARAM_REQUEST_LIST в процессе
+    uint16_t param_list_index_ = 0;
 
     // Очередь STATUSTEXT (диагностика).
     static constexpr size_t kStatusQueueLen = 4;

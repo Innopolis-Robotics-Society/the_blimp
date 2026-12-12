@@ -89,6 +89,29 @@ Event Link::parse(const uint8_t *data, size_t len, Source src)
                 (c.target_component == 0 || c.target_component == kCompId)) {
                 events |= handle_command_long(c);
             }
+        } else if (msg.msgid == MAVLINK_MSG_ID_PARAM_REQUEST_LIST) {
+            mavlink_param_request_list_t r = {};
+            mavlink_msg_param_request_list_decode(&msg, &r);
+            if ((r.target_system == 0 || r.target_system == kSysId) &&
+                (r.target_component == 0 || r.target_component == kCompId) &&
+                params_ != nullptr) {
+                param_list_active_ = true;
+                param_list_index_ = 0;
+            }
+        } else if (msg.msgid == MAVLINK_MSG_ID_PARAM_REQUEST_READ) {
+            mavlink_param_request_read_t r = {};
+            mavlink_msg_param_request_read_decode(&msg, &r);
+            if ((r.target_system == 0 || r.target_system == kSysId) &&
+                (r.target_component == 0 || r.target_component == kCompId)) {
+                handle_param_request_read(r);
+            }
+        } else if (msg.msgid == MAVLINK_MSG_ID_PARAM_SET) {
+            mavlink_param_set_t s = {};
+            mavlink_msg_param_set_decode(&msg, &s);
+            if ((s.target_system == 0 || s.target_system == kSysId) &&
+                (s.target_component == 0 || s.target_component == kCompId)) {
+                handle_param_set(s);
+            }
         } else if (msg.msgid == MAVLINK_MSG_ID_RADIO_STATUS) {
             mavlink_radio_status_t r = {};
             mavlink_msg_radio_status_decode(&msg, &r);
@@ -130,6 +153,52 @@ void Link::apply_rc_override(const mavlink_rc_channels_override_t &o)
         rc_.us[i] = us;
         rc_.norm[i] = us_to_norm(us);
     }
+}
+
+void Link::handle_param_request_read(const mavlink_param_request_read_t &r)
+{
+    if (params_ == nullptr) {
+        return;
+    }
+    size_t index = 0;
+    if (r.param_index >= 0) {
+        if (params_->at(static_cast<size_t>(r.param_index)) == nullptr) {
+            return;  // индекс вне диапазона — молчим (по спеке)
+        }
+        index = static_cast<size_t>(r.param_index);
+    } else {
+        // param_id — NUL-дополненный, до 16 байт.
+        char name[ParamTable::kNameLen + 1] = {};
+        for (size_t i = 0; i < ParamTable::kNameLen; ++i) {
+            name[i] = r.param_id[i];
+        }
+        const ParamTable::Entry *e = params_->find(name);
+        if (e == nullptr) {
+            return;  // нет такого параметра — молчим
+        }
+        index = params_->index_of(e);
+    }
+    param_value_index_ = static_cast<uint16_t>(index);
+    param_value_pending_ = true;
+}
+
+void Link::handle_param_set(const mavlink_param_set_t &s)
+{
+    if (params_ == nullptr) {
+        return;
+    }
+    char name[ParamTable::kNameLen + 1] = {};
+    for (size_t i = 0; i < ParamTable::kNameLen; ++i) {
+        name[i] = s.param_id[i];
+    }
+    const ParamTable::Entry *e = params_->find(name);
+    if (e == nullptr) {
+        return;  // нет такого — молчим
+    }
+    // readonly не меняется, но PARAM_VALUE-эхоกำหนся (текущее значение).
+    (void)params_->set_by_name(name, s.param_value);
+    param_value_index_ = static_cast<uint16_t>(params_->index_of(e));
+    param_value_pending_ = true;
 }
 
 Event Link::handle_command_long(const mavlink_command_long_t &c)
@@ -205,6 +274,26 @@ size_t Link::encode_due(uint32_t now_ms, const Telemetry &t, uint8_t *out, size_
         const size_t n = encode_statustext(out, cap);
         if (n > 0) {
             status_head_ = static_cast<uint8_t>(status_head_ + 1);
+        }
+        return n;
+    }
+    // PARAM_VALUE: одиночный ответ (READ/SET) имеет приоритет над потоком
+    // списка; список выдаётся по одному сообщению за вызов.
+    if (param_value_pending_) {
+        const size_t n = encode_param_value(param_value_index_, out, cap);
+        if (n > 0) {
+            param_value_pending_ = false;
+        }
+        return n;
+    }
+    if (param_list_active_ && params_ != nullptr) {
+        const size_t n = encode_param_value(param_list_index_, out, cap);
+        if (n == 0) {
+            return 0;  // буфер мал — не помечаем отправленным
+        }
+        ++param_list_index_;
+        if (param_list_index_ >= params_->count()) {
+            param_list_active_ = false;
         }
         return n;
     }
@@ -351,6 +440,26 @@ size_t Link::encode_statustext(uint8_t *out, size_t cap)
     mavlink_msg_statustext_pack(kSysId, kCompId, &msg,
                                 status_severity_[status_head_ % kStatusQueueLen],
                                 status_text_[status_head_ % kStatusQueueLen], 0, 0);
+    return to_buffer(msg, out, cap);
+}
+
+size_t Link::encode_param_value(uint16_t index, uint8_t *out, size_t cap)
+{
+    if (params_ == nullptr) {
+        return 0;
+    }
+    const ParamTable::Entry *e = params_->at(index);
+    if (e == nullptr) {
+        return 0;
+    }
+    char param_id[16] = {};
+    for (size_t i = 0; i < 16 && e->name[i] != '\0'; ++i) {
+        param_id[i] = e->name[i];
+    }
+    mavlink_message_t msg = {};
+    mavlink_msg_param_value_pack(kSysId, kCompId, &msg, param_id, *e->value,
+                                 MAV_PARAM_TYPE_REAL32,
+                                 static_cast<uint16_t>(params_->count()), index);
     return to_buffer(msg, out, cap);
 }
 

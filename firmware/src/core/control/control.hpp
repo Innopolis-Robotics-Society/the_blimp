@@ -3,6 +3,12 @@
 #include "core/estimator/estimator.hpp"
 #include "core/mixer/mixer.hpp"
 
+#include <cstddef>
+
+namespace blimp::mavlink {
+class ParamTable;
+}
+
 namespace blimp::control {
 
 // Задание контура управления.
@@ -38,6 +44,7 @@ private:
 };
 
 // Параметры контура. Значения по умолчанию — заглушки под тюнинг.
+// Все поля — в таблице параметров FC (bind_params, ADR-0005).
 struct Params {
     // 1) Позиция → целевая скорость: P + deadband, выход зажат лимитом скорости.
     float kp_pos = 0.5f;             // (м) → (м/с)
@@ -90,5 +97,12 @@ private:
     bool heading_captured_ = false;
     float yaw_target_rad_ = 0.0f;
 };
+
+// Регистрирует ВСЕ параметры Params в таблице параметров FC (ADR-0005:
+// полная поверхность наблюдаемости/управляемости — чтение и запись из
+// любой точки цепи). Значения — живые указатели на поля (правка через
+// PARAM_SET применяется немедленно; хранение RAM-only). Возвращает число
+// зарегистрированных параметров.
+size_t bind_params(mavlink::ParamTable &table, Params &p);
 
 }  // namespace blimp::control

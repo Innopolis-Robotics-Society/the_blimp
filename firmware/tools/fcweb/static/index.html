@@ -1,0 +1,694 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>FC Configurator — The Blimp</title>
+<style>
+  :root {
+    --bg: #1b1e23; --panel: #24282e; --panel2: #2c3138; --text: #e6e8ea;
+    --muted: #9aa3ad; --accent: #4da3ff; --ok: #43c56b; --warn: #e5b33d;
+    --err: #e05555; --border: #3a4048;
+  }
+  * { box-sizing: border-box; }
+  [hidden] { display: none !important; }  /* .badge display иначе перебивает hidden */
+  body { margin: 0; background: var(--bg); color: var(--text);
+         font: 14px/1.45 "Segoe UI", system-ui, sans-serif; }
+  header { display: flex; flex-wrap: wrap; gap: 10px; align-items: center;
+           padding: 10px 16px; background: var(--panel);
+           border-bottom: 1px solid var(--border); position: sticky; top: 0; }
+  header h1 { font-size: 17px; margin: 0 12px 0 0; font-weight: 600; }
+  header .spacer { flex: 1; }
+  select, input[type=text], input[type=number] {
+    background: var(--panel2); color: var(--text); border: 1px solid var(--border);
+    border-radius: 6px; padding: 6px 8px; font: inherit; }
+  button { background: var(--panel2); color: var(--text); border: 1px solid var(--border);
+           border-radius: 6px; padding: 6px 14px; font: inherit; cursor: pointer; }
+  button:hover { border-color: var(--accent); }
+  button.primary { background: var(--accent); border-color: var(--accent); color: #08131f; }
+  button.danger { background: var(--err); border-color: var(--err); color: #fff; }
+  button:disabled { opacity: .45; cursor: not-allowed; }
+  .badge { display: inline-block; padding: 2px 10px; border-radius: 999px;
+           font-size: 12px; background: var(--panel2); border: 1px solid var(--border); }
+  .badge.ok { background: #1c3a27; color: var(--ok); border-color: var(--ok); }
+  .badge.err { background: #3a1c1c; color: var(--err); border-color: var(--err); }
+  .badge.warn { background: #3a321c; color: var(--warn); border-color: var(--warn); }
+  nav { display: flex; gap: 4px; padding: 8px 16px 0; background: var(--panel);
+        border-bottom: 1px solid var(--border); overflow-x: auto; }
+  nav button { border-radius: 8px 8px 0 0; border-bottom: none; padding: 8px 16px;
+               background: transparent; color: var(--muted); white-space: nowrap; }
+  nav button.active { background: var(--bg); color: var(--text);
+                      border: 1px solid var(--border); border-bottom: 1px solid var(--bg); }
+  main { padding: 16px; max-width: 1200px; margin: 0 auto; }
+  section.tab { display: none; }
+  section.tab.active { display: block; }
+  .grid { display: grid; gap: 12px; }
+  .grid.cols2 { grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); }
+  .grid.cols3 { grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); }
+  .card { background: var(--panel); border: 1px solid var(--border);
+          border-radius: 10px; padding: 14px; }
+  .card h2 { margin: 0 0 10px; font-size: 14px; color: var(--muted);
+             text-transform: uppercase; letter-spacing: .05em; }
+  .kv { display: flex; justify-content: space-between; padding: 3px 0; }
+  .kv b { font-weight: 600; }
+  .bar-row { display: grid; grid-template-columns: 64px 1fr 72px; gap: 8px;
+             align-items: center; margin: 4px 0; }
+  .bar { height: 14px; border-radius: 4px; background: var(--panel2); overflow: hidden; }
+  .bar > i { display: block; height: 100%; background: var(--accent); width: 0; }
+  .bar-row .val { text-align: right; font-variant-numeric: tabular-nums; }
+  canvas { width: 100%; background: var(--panel2); border-radius: 8px; }
+  table { width: 100%; border-collapse: collapse; }
+  th, td { text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--border); }
+  th { color: var(--muted); font-weight: 600; font-size: 12px;
+       text-transform: uppercase; }
+  td input { width: 110px; }
+  #logpane { height: 320px; overflow-y: auto; background: #14161a;
+             border: 1px solid var(--border); border-radius: 8px; padding: 8px;
+             font-family: ui-monospace, Consolas, monospace; font-size: 12.5px; }
+  #logpane div { padding: 1px 0; white-space: pre-wrap; }
+  .sev-ERROR, .sev-CRITICAL, .sev-ALERT, .sev-EMERGENCY { color: var(--err); }
+  .sev-WARNING { color: var(--warn); }
+  .sev-INFO, .sev-NOTICE { color: var(--ok); }
+  .src-app { color: var(--muted); }
+  .cli-row { display: flex; gap: 8px; margin-top: 10px; }
+  .cli-row input { flex: 1; }
+  #toast { position: fixed; right: 16px; bottom: 16px; max-width: 420px;
+           background: var(--err); color: #fff; padding: 10px 14px;
+           border-radius: 8px; display: none; z-index: 10; }
+  .hint { color: var(--muted); font-size: 12.5px; }
+  .gate { border: 1px dashed var(--warn); border-radius: 8px; padding: 12px; }
+  .gate.on { border-color: var(--err); background: #2c221c; }
+  input[type=range] { width: 100%; }
+</style>
+</head>
+<body>
+
+<header>
+  <h1>FC Configurator</h1>
+  <label>Транспорт
+    <select id="transport">
+      <option value="usb">USB</option>
+      <option value="blimpnet">blimpnet (esp1)</option>
+    </select>
+  </label>
+  <label>Порт <input type="text" id="port" value="/dev/ttyACM1" size="14"></label>
+  <button class="primary" id="btnConnect">Подключить</button>
+  <button id="btnDisconnect" disabled>Отключить</button>
+  <div class="spacer"></div>
+  <span class="badge" id="linkBadge">нет соединения</span>
+  <span class="badge" id="ppsBadge">0 пак/с</span>
+  <span class="badge warn" id="gateBadge" hidden>ТЕСТ МОТОРОВ</span>
+</header>
+
+<nav id="tabs">
+  <button data-tab="setup" class="active">Setup</button>
+  <button data-tab="receiver">Receiver</button>
+  <button data-tab="sensors">Sensors</button>
+  <button data-tab="motors">Motors</button>
+  <button data-tab="pid">PID Tuning</button>
+  <button data-tab="cli">CLI</button>
+  <button data-tab="link">Link</button>
+</nav>
+
+<main>
+
+<!-- ============================== Setup -->
+<section class="tab active" id="tab-setup">
+  <div class="grid cols2">
+    <div class="card">
+      <h2>Искусственный горизонт</h2>
+      <canvas id="horizon" width="440" height="300"></canvas>
+      <div class="kv"><span>Курс (yaw)</span><b id="yawVal">—</b></div>
+    </div>
+    <div class="card">
+      <h2>Состояние</h2>
+      <div class="kv"><span>Арминг</span><b id="armedVal">—</b></div>
+      <div class="kv"><span>Uptime</span><b id="uptimeVal">—</b></div>
+      <div class="kv"><span>Батарея</span><b id="batteryVal">—</b></div>
+      <div class="kv"><span>Датчики (health)</span><b id="sensorsVal">—</b></div>
+      <div class="kv"><span>Прошивка</span><b id="fwVal">—</b></div>
+      <div class="kv"><span>RC-линк</span><b id="rcLinkVal">—</b></div>
+    </div>
+    <div class="card">
+      <h2>Позиция (LOCAL_POSITION_NED)</h2>
+      <div class="kv"><span>x / y / z</span><b id="posVal">—</b></div>
+      <div class="kv"><span>vx / vy / vz</span><b id="velVal">—</b></div>
+    </div>
+    <div class="card">
+      <h2>UWB (BLIMP_UWB_STATUS)</h2>
+      <div class="kv"><span>Позиция</span><b id="uwbPos">—</b></div>
+      <div class="kv"><span>Качество / возраст</span><b id="uwbQual">—</b></div>
+    </div>
+  </div>
+</section>
+
+<!-- ============================== Receiver -->
+<section class="tab" id="tab-receiver">
+  <div class="card">
+    <h2>RC-каналы (RC_CHANNELS), мкс</h2>
+    <div id="rcBars"></div>
+    <p class="hint">Эхо принятых FC ручек (988..2012 мкс); ELRS-радио владеет
+      каналами 1–4 — инъекции из Motors идут на ch3/ch5.</p>
+  </div>
+</section>
+
+<!-- ============================== Sensors -->
+<section class="tab" id="tab-sensors">
+  <div class="grid cols2">
+    <div class="card">
+      <h2>Гиро (ATTITUDE rates), рад/с — окно 30 с</h2>
+      <canvas id="gyroGraph" width="560" height="260"></canvas>
+    </div>
+    <div class="card">
+      <h2>Скорость (LOCAL_POSITION_NED), м/с — окно 30 с</h2>
+      <canvas id="velGraph" width="560" height="260"></canvas>
+    </div>
+    <div class="card">
+      <h2>Ориентация, рад — окно 30 с</h2>
+      <canvas id="attGraph" width="560" height="260"></canvas>
+    </div>
+    <div class="card">
+      <h2>Значения</h2>
+      <div class="kv"><span>gyro r/p/y</span><b id="gyroNow">—</b></div>
+      <div class="kv"><span>attitude r/p/y</span><b id="attNow">—</b></div>
+      <div class="hint">RAW_IMU (аксель) FC не шлётся — вкладка строит
+        графики по ATTITUDE/LOCAL_POSITION_NED (см. handoff).</div>
+    </div>
+  </div>
+</section>
+
+<!-- ============================== Motors -->
+<section class="tab" id="tab-motors">
+  <div class="grid cols2">
+    <div class="card">
+      <h2>Тяга моторов (SERVO_OUTPUT_RAW, DShot 0..2047)</h2>
+      <div id="motorBars"></div>
+      <p class="hint">Реальные кадры регуляторам. Моторы НЕ подключены —
+        значения служат отладкой стенда.</p>
+    </div>
+    <div class="card">
+      <h2>Тест моторов (safety-gate)</h2>
+      <div class="gate" id="gatePanel">
+        <div class="kv"><span>Режим</span><b id="gateState">выключен</b></div>
+        <div class="kv"><span>Авто-выключение через</span><b id="gateTimer">—</b></div>
+        <p class="hint">Слайдер живёт ТОЛЬКО в явном режиме теста
+          (подтверждение + авто-выключение 30 с). Впрыск: RC ch3 (тяга) +
+          ch5 (арминг); при выключении — «отпуск».</p>
+        <label>Тяга: <b id="throttleVal">0%</b>
+          <input type="range" id="throttle" min="0" max="100" value="0" disabled>
+        </label>
+        <div class="cli-row">
+          <button class="danger" id="btnGateEnable">Включить тест…</button>
+          <button id="btnGateDisable" disabled>Выключить</button>
+        </div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- ============================== PID -->
+<section class="tab" id="tab-pid">
+  <div class="card">
+    <h2>Параметры FC (PARAM_*, ADR-0005) <span class="badge warn">RAM-only</span></h2>
+    <p class="hint">Полная поверхность control::Params: чтение и запись
+      одинаково через USB и blimpnet. Значения живут до перезагрузки FC;
+      FC зажимает запись в допустимый диапазон.</p>
+    <div class="cli-row">
+      <button class="primary" id="btnParamsRead">Опросить параметры</button>
+      <button id="btnParamsWriteAll">Записать изменённые</button>
+      <span class="badge" id="paramsBadge">—</span>
+    </div>
+    <table id="paramsTable">
+      <thead><tr><th>Имя</th><th>Значение (FC)</th><th>Новое</th><th></th></tr></thead>
+      <tbody></tbody>
+    </table>
+  </div>
+</section>
+
+<!-- ============================== CLI -->
+<section class="tab" id="tab-cli">
+  <div class="card">
+    <h2>Консоль FC</h2>
+    <div id="logpane"></div>
+    <div class="cli-row">
+      <input type="text" id="cliInput" placeholder="help | status | params | reboot | dfu | cmd <id> [p1..p7]">
+      <button class="primary" id="btnCliSend">Отправить</button>
+    </div>
+    <div class="cli-row">
+      <button data-cli="status">status</button>
+      <button data-cli="params">params</button>
+      <button data-cli="reboot">reboot</button>
+      <button data-cli="dfu">dfu</button>
+    </div>
+  </div>
+</section>
+
+<!-- ============================== Link -->
+<section class="tab" id="tab-link">
+  <div class="grid cols2">
+    <div class="card">
+      <h2>Соединение</h2>
+      <div class="kv"><span>Транспорт</span><b id="linkTransport">—</b></div>
+      <div class="kv"><span>Порт</span><b id="linkPort">—</b></div>
+      <div class="kv"><span>Пакетов/с (MAVLink)</span><b id="linkPps">—</b></div>
+      <div class="kv"><span>Всего кадров</span><b id="linkFrames">—</b></div>
+      <div class="kv"><span>Параметров в кэше</span><b id="linkParams">—</b></div>
+    </div>
+    <div class="card">
+      <h2>Транспорт (счётчики)</h2>
+      <div id="transportStats" class="kv"><span class="hint">нет данных</span></div>
+    </div>
+    <div class="card">
+      <h2>Журнал шлюза (служебные строки консоли)</h2>
+      <div class="hint">Строки вида «rx: type=… src=…» — сообщения FC,
+        увиденные шлюзом esp1; их частота — косвенный признак линка blimpnet.</div>
+      <div class="kv"><span>Сообщений от FC (шлюз)</span><b id="gwMsgs">—</b></div>
+      <div class="kv"><span>RPC-опросов (ок/фейл)</span><b id="gwAsks">—</b></div>
+    </div>
+  </div>
+</section>
+
+</main>
+<div id="toast"></div>
+
+<script>
+"use strict";
+
+// ------------------------------------------------------------- состояние
+
+const $ = (id) => document.getElementById(id);
+const state = {
+  connected: false, transport: null, telemetry: null, status: null,
+  params: [], paramsEdit: {}, logSeq: 0, history: [], historyWindow: 30,
+};
+
+function toast(msg) {
+  const el = $("toast");
+  el.textContent = msg;
+  el.style.display = "block";
+  clearTimeout(el._t);
+  el._t = setTimeout(() => { el.style.display = "none"; }, 5000);
+}
+
+async function api(path, body) {
+  const opts = body === undefined ? {} : {
+    method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  };
+  const res = await fetch(path, opts);
+  const data = await res.json();
+  if (!data.ok) throw new Error(data.error || "ошибка API");
+  return data;
+}
+
+// ------------------------------------------------------------- вкладки
+
+$("tabs").addEventListener("click", (e) => {
+  const btn = e.target.closest("button[data-tab]");
+  if (!btn) return;
+  for (const b of $("tabs").querySelectorAll("button")) b.classList.remove("active");
+  btn.classList.add("active");
+  for (const s of document.querySelectorAll("section.tab")) s.classList.remove("active");
+  $("tab-" + btn.dataset.tab).classList.add("active");
+});
+
+// ------------------------------------------------------------- соединение
+
+$("transport").addEventListener("change", () => {
+  $("port").value = $("transport").value === "usb" ? "/dev/ttyACM1" : "/dev/ttyACM0";
+});
+
+$("btnConnect").addEventListener("click", async () => {
+  try {
+    const status = await api("/api/connect", {
+      transport: $("transport").value, port: $("port").value.trim(),
+    });
+    state.connected = true;
+    toast("подключено: " + status.transport + " " + status.port);
+  } catch (e) { toast("connect: " + e.message); }
+});
+
+$("btnDisconnect").addEventListener("click", async () => {
+  try {
+    await api("/api/disconnect");
+    state.connected = false;
+    toast("отключено");
+  } catch (e) { toast("disconnect: " + e.message); }
+});
+
+// ------------------------------------------------------------- опрос
+
+async function poll() {
+  try {
+    const status = (await api("/api/status"));
+    state.status = status;
+    state.connected = status.connected;
+    if (status.connected) {
+      const tel = (await api("/api/telemetry")).telemetry;
+      state.telemetry = tel;
+      pushHistory(tel);
+      render();
+    }
+    renderLink();
+  } catch (e) { /* тихо: сеть моргнула */ }
+}
+
+async function pollLog() {
+  if (!state.connected) return;
+  try {
+    const data = await api("/api/log?after=" + state.logSeq);
+    if (data.reset) { $("logpane").innerHTML = ""; }
+    for (const entry of data.entries) appendLog(entry);
+    state.logSeq = data.next;
+  } catch (e) { /* тихо */ }
+}
+
+function appendLog(entry) {
+  const pane = $("logpane");
+  const div = document.createElement("div");
+  div.className = "sev-" + entry.severity + (entry.source === "app" ? " src-app" : "");
+  div.textContent = `[${entry.severity}] ${entry.text}`;
+  pane.appendChild(div);
+  while (pane.childNodes.length > 400) pane.removeChild(pane.firstChild);
+  pane.scrollTop = pane.scrollHeight;
+}
+
+setInterval(poll, 200);
+setInterval(pollLog, 1000);
+
+// ------------------------------------------------------------- история графиков
+
+function pushHistory(tel) {
+  const now = Date.now() / 1000;
+  state.history.push({
+    t: now,
+    gyro: [tel.attitude.roll_rps, tel.attitude.pitch_rps, tel.attitude.yaws_rps],
+    att: [tel.attitude.roll_rad, tel.attitude.pitch_rad, tel.attitude.yaw_rad],
+    vel: tel.velocity_mps.slice(),
+  });
+  while (state.history.length && now - state.history[0].t > state.historyWindow) {
+    state.history.shift();
+  }
+}
+
+// ------------------------------------------------------------- рендер
+
+function render() {
+  const tel = state.telemetry;
+  if (!tel) return;
+
+  // Setup
+  drawHorizon(tel.attitude.roll_rad, tel.attitude.pitch_rad);
+  $("yawVal").textContent = tel.attitude.yaw_rad.toFixed(2) + " рад";
+  $("armedVal").textContent = tel.armed ? "ARMED" : "disarmed";
+  $("armedVal").style.color = tel.armed ? "var(--err)" : "var(--ok)";
+  $("uptimeVal").textContent = tel.uptime_s.toFixed(0) + " с";
+  $("batteryVal").textContent = tel.battery_mv ? tel.battery_mv + " мВ" : "нет данных";
+  $("sensorsVal").textContent = "0x" + tel.sensors_health.toString(16) +
+    " / 0x" + tel.sensors_present.toString(16);
+  $("fwVal").textContent = tel.fw_banner || "—";
+  $("rcLinkVal").textContent = tel.rc_us.some(v => v > 0) ? "данные есть" : "нет";
+  $("posVal").textContent = tel.position_m.map(v => v.toFixed(2)).join(" / ");
+  $("velVal").textContent = tel.velocity_mps.map(v => v.toFixed(2)).join(" / ");
+  $("uwbPos").textContent = tel.uwb.valid
+    ? tel.uwb.x_m.toFixed(2) + " / " + tel.uwb.y_m.toFixed(2) + " / " + tel.uwb.z_m.toFixed(2)
+    : "нет фикса";
+  $("uwbQual").textContent = tel.uwb.valid
+    ? tel.uwb.quality + "% / " + tel.uwb.age_ms + " мс" : "—";
+
+  // Receiver
+  renderBars("rcBars", tel.rc_us.map((v, i) => ({
+    label: "ch" + (i + 1), value: v, min: 900, max: 2100, text: v + " мкс",
+  })));
+
+  // Sensors
+  drawGraph("gyroGraph", state.history, ["gyro", 0], ["gyro", 1], ["gyro", 2],
+            ["roll", "pitch", "yaw"]);
+  drawGraph("velGraph", state.history, ["vel", 0], ["vel", 1], ["vel", 2],
+            ["vx", "vy", "vz"]);
+  drawGraph("attGraph", state.history, ["att", 0], ["att", 1], ["att", 2],
+            ["roll", "pitch", "yaw"]);
+  $("gyroNow").textContent = tel.attitude.roll_rps.toFixed(3) + " / " +
+    tel.attitude.pitch_rps.toFixed(3) + " / " + tel.attitude.yaws_rps.toFixed(3);
+  $("attNow").textContent = tel.attitude.roll_rad.toFixed(3) + " / " +
+    tel.attitude.pitch_rad.toFixed(3) + " / " + tel.attitude.yaw_rad.toFixed(3);
+
+  // Motors
+  renderBars("motorBars", tel.motors.map((v, i) => ({
+    label: "M" + (i + 1), value: v, min: 0, max: 2047, text: String(v),
+  })));
+
+  // Safety-gate
+  const gate = tel.motor_test || {};
+  $("gateState").textContent = gate.enabled
+    ? (gate.auto_off ? "выключен (авто)" : "ВКЛЮЧЁН") : "выключен";
+  $("gatePanel").classList.toggle("on", !!gate.enabled);
+  $("gateBadge").hidden = !gate.enabled;
+  $("gateTimer").textContent = gate.enabled
+    ? Math.max(0, (gate.deadline - Date.now() / 1000)).toFixed(0) + " с" : "—";
+  $("throttle").disabled = !gate.enabled;
+  $("btnGateDisable").disabled = !gate.enabled;
+  $("btnGateEnable").disabled = !!gate.enabled;
+  $("throttleVal").textContent = Math.round((gate.throttle || 0) * 100) + "%";
+}
+
+function renderLink() {
+  const st = state.status;
+  $("btnConnect").disabled = !st || st.connected;
+  $("btnDisconnect").disabled = !st || !st.connected;
+  const badge = $("linkBadge");
+  badge.textContent = st && st.connected
+    ? "подключено: " + st.transport + " " + st.port : "нет соединения";
+  badge.className = "badge " + (st && st.connected ? "ok" : "");
+  $("ppsBadge").textContent = (st ? st.packets_per_s : 0) + " пак/с";
+  if (!st) return;
+  $("linkTransport").textContent = st.transport || "—";
+  $("linkPort").textContent = st.port || "—";
+  $("linkPps").textContent = st.packets_per_s;
+  $("linkFrames").textContent = st.frames_total;
+  $("linkParams").textContent = st.params_count + " / " + st.params_expected;
+  const ts = st.transport_stats || {};
+  const rows = Object.entries(ts)
+    .filter(([k]) => k !== "gw_by_type")
+    .map(([k, v]) => `<div class="kv"><span>${k}</span><b>${v}</b></div>`);
+  $("transportStats").innerHTML = rows.join("") || "<span class='hint'>нет данных</span>";
+  $("gwMsgs").textContent = ts.gw_msgs !== undefined ? ts.gw_msgs : "—";
+  $("gwAsks").textContent = ts.asks_ok !== undefined
+    ? ts.asks_ok + " / " + ts.asks_failed : "—";
+}
+
+// ------------------------------------------------------------- бары/графики
+
+function renderBars(containerId, items) {
+  const container = $(containerId);
+  if (container.childElementCount !== items.length) {
+    container.innerHTML = items.map((it) => `
+      <div class="bar-row"><span>${it.label}</span>
+        <div class="bar"><i></i></div><span class="val"></span></div>`).join("");
+  }
+  items.forEach((it, i) => {
+    const row = container.children[i];
+    const pct = Math.max(0, Math.min(1, (it.value - it.min) / (it.max - it.min)));
+    row.querySelector("i").style.width = (pct * 100).toFixed(1) + "%";
+    row.querySelector(".val").textContent = it.text;
+  });
+}
+
+function drawHorizon(roll, pitch) {
+  const cv = $("horizon"), ctx = cv.getContext("2d");
+  const w = cv.width, h = cv.height, cx = w / 2, cy = h / 2;
+  ctx.clearRect(0, 0, w, h);
+  ctx.save();
+  ctx.translate(cx, cy);
+  ctx.rotate(-roll);
+  const shift = pitch * 140;
+  ctx.fillStyle = "#2e6db4";
+  ctx.fillRect(-w, -h + shift, 2 * w, 2 * h);
+  ctx.fillStyle = "#6b4a2e";
+  ctx.fillRect(-w, shift, 2 * w, 2 * h);
+  ctx.strokeStyle = "#fff";
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.moveTo(-w, shift);
+  ctx.lineTo(w, shift);
+  ctx.stroke();
+  ctx.restore();
+  // самолёт
+  ctx.strokeStyle = "#ffd24d";
+  ctx.lineWidth = 3;
+  ctx.beginPath();
+  ctx.moveTo(cx - 60, cy);
+  ctx.lineTo(cx - 15, cy);
+  ctx.moveTo(cx + 15, cy);
+  ctx.lineTo(cx + 60, cy);
+  ctx.stroke();
+  ctx.strokeStyle = "rgba(255,255,255,0.5)";
+  ctx.lineWidth = 1;
+  ctx.strokeRect(1, 1, w - 2, h - 2);
+}
+
+const GRAPH_COLORS = ["#4da3ff", "#43c56b", "#e05555"];
+
+function drawGraph(canvasId, history, pathA, pathB, pathC, labels) {
+  const cv = $(canvasId), ctx = cv.getContext("2d");
+  const w = cv.width, h = cv.height;
+  ctx.clearRect(0, 0, w, h);
+  const series = [pathA, pathB, pathC].map((p) =>
+    history.map((s) => s[p[0]][p[1]]));
+  let min = Infinity, max = -Infinity;
+  for (const s of series) for (const v of s) { if (v < min) min = v; if (v > max) max = v; }
+  if (!isFinite(min)) { min = -1; max = 1; }
+  if (max - min < 1e-6) { max = min + 1; }
+  const pad = (max - min) * 0.08;
+  min -= pad; max += pad;
+  const n = Math.max(...series.map((s) => s.length), 2);
+  // сетка
+  ctx.strokeStyle = "rgba(255,255,255,0.12)";
+  ctx.lineWidth = 1;
+  for (let i = 0; i <= 4; i++) {
+    const y = (h - 30) * i / 4 + 8;
+    ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(w, y); ctx.stroke();
+    ctx.fillStyle = "rgba(255,255,255,0.5)";
+    ctx.font = "11px sans-serif";
+    ctx.fillText((max - (max - min) * i / 4).toFixed(2), 4, y - 3);
+  }
+  series.forEach((s, k) => {
+    ctx.strokeStyle = GRAPH_COLORS[k];
+    ctx.lineWidth = 1.6;
+    ctx.beginPath();
+    s.forEach((v, i) => {
+      const x = (w - 40) * i / (n - 1) + 36;
+      const y = (h - 30) * (1 - (v - min) / (max - min)) + 8;
+      if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+    });
+    ctx.stroke();
+    ctx.fillStyle = GRAPH_COLORS[k];
+    ctx.fillText(labels[k], w - 34 * (3 - k) - 4, h - 8);
+  });
+}
+
+// ------------------------------------------------------------- параметры
+
+async function refreshParams() {
+  try {
+    const data = await api("/api/params");
+    state.params = data.params;
+    renderParams();
+  } catch (e) { toast("params: " + e.message); }
+}
+
+function renderParams() {
+  const tbody = $("paramsTable").querySelector("tbody");
+  tbody.innerHTML = state.params.map((p) => {
+    const edit = state.paramsEdit[p.name];
+    return `<tr>
+      <td>${p.name}</td>
+      <td>${(+p.value).toFixed(4)}</td>
+      <td><input type="number" step="any" data-name="${p.name}"
+           value="${edit !== undefined ? edit : (+p.value).toFixed(4)}"></td>
+      <td><button data-write="${p.name}">Записать</button></td>
+    </tr>`;
+  }).join("");
+  const complete = state.params.length > 0 &&
+    state.params.every((p) => p.complete);
+  $("paramsBadge").textContent = state.params.length + " параметров" +
+    (complete ? " (полный список)" : "");
+}
+
+$("paramsTable").addEventListener("input", (e) => {
+  const input = e.target.closest("input[data-name]");
+  if (input) state.paramsEdit[input.dataset.name] = input.value;
+});
+
+$("paramsTable").addEventListener("click", async (e) => {
+  const btn = e.target.closest("button[data-write]");
+  if (!btn) return;
+  const name = btn.dataset.write;
+  const input = $(`input[data-name="${name}"]`);
+  try {
+    await api("/api/params/set", { name, value: parseFloat(input.value) });
+    toast("PARAM_SET " + name + " отправлен");
+    delete state.paramsEdit[name];
+    setTimeout(refreshParams, 600);
+  } catch (err) { toast("set: " + err.message); }
+});
+
+$("btnParamsRead").addEventListener("click", async () => {
+  try {
+    await api("/api/params/read");
+    toast("PARAM_REQUEST_LIST отправлен");
+    setTimeout(refreshParams, 800);
+    setTimeout(refreshParams, 2000);
+  } catch (e) { toast("read: " + e.message); }
+});
+
+$("btnParamsWriteAll").addEventListener("click", async () => {
+  const names = Object.keys(state.paramsEdit);
+  if (!names.length) { toast("нет изменённых значений"); return; }
+  for (const name of names) {
+    try {
+      await api("/api/params/set", { name, value: parseFloat(state.paramsEdit[name]) });
+      delete state.paramsEdit[name];
+    } catch (e) { toast("set " + name + ": " + e.message); }
+  }
+  setTimeout(refreshParams, 800);
+});
+
+// ------------------------------------------------------------- моторы
+
+$("btnGateEnable").addEventListener("click", async () => {
+  if (!confirm("Тест моторов: включить ВПРЫСК тяги (ch3) и АРМИНГ (ch5)?\n" +
+      "Моторы на стенде не подключены, но режим включается только явно " +
+      "и авто-выключится через 30 с.")) return;
+  try {
+    const data = await api("/api/motors/test", { enable: true, confirm: true });
+    toast("тест моторов включён");
+  } catch (e) { toast("gate: " + e.message); }
+});
+
+$("btnGateDisable").addEventListener("click", async () => {
+  try {
+    await api("/api/motors/test", { enable: false });
+    $("throttle").value = 0;
+    toast("тест моторов выключен");
+  } catch (e) { toast("gate: " + e.message); }
+});
+
+$("throttle").addEventListener("input", async (e) => {
+  const throttle = e.target.value / 100;
+  $("throttleVal").textContent = e.target.value + "%";
+  try {
+    await api("/api/motors/test", { throttle });
+  } catch (err) { toast("throttle: " + err.message); }
+});
+
+// ------------------------------------------------------------- CLI
+
+async function cliSend(command) {
+  if (!command) return;
+  try {
+    const data = await api("/api/cli", { command });
+    for (const line of data.output) appendLog({ severity: "INFO", source: "app", text: line });
+    setTimeout(pollLog, 500);
+  } catch (e) { toast("cli: " + e.message); }
+}
+
+$("btnCliSend").addEventListener("click", () => {
+  cliSend($("cliInput").value.trim());
+  $("cliInput").value = "";
+});
+$("cliInput").addEventListener("keydown", (e) => {
+  if (e.key === "Enter") { cliSend(e.target.value.trim()); e.target.value = ""; }
+});
+for (const btn of document.querySelectorAll("button[data-cli]")) {
+  btn.addEventListener("click", () => cliSend(btn.dataset.cli));
+}
+
+// ------------------------------------------------------------- старт
+
+refreshParams();
+setInterval(() => { if (state.connected) refreshParams(); }, 5000);
+poll();
+</script>
+</body>
+</html>

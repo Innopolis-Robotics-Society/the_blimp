@@ -22,6 +22,8 @@
 #include "core/estimator/estimator.hpp"
 #include "core/failsafe/failsafe.hpp"
 #include "core/mavlink/link.hpp"
+#include "core/mavlink/params.hpp"
+#include "core/mavlink/tunnel.hpp"
 #include "core/mixer/mixer.hpp"
 #include "core/motors/motor_output.hpp"
 #include "core/net/net_mavlink_bridge.hpp"
@@ -91,6 +93,23 @@ private:
 // События MAVLink из blimpnet: колбэк приёма вызывается синхронно из
 // net_router.on_bytes() в этом же тике суперцикла.
 blimp::mavlink::Event net_events = blimp::mavlink::Event::None;
+
+// Объекты net-стека (функциональные статики в main(); указатели — для
+// колбэка доставки ниже).
+blimp::net::MavlinkBridge *net_bridge_ptr = nullptr;
+blimp::mavlink::MavlinkTunnel *net_tunnel_ptr = nullptr;
+
+// Доставка из net-стека: RPC_REQUEST (0x06) — возвратный канал
+// web-конфигуратора (MavlinkTunnel: исходящий MAVLink-поток -> hex в ответ);
+// прочее — мост «MAVLink внутри» (TELEMETRY -> link).
+void on_net_deliver(void *ctx, const blimp::net::Message &msg)
+{
+    if (msg.type == blimp::net::kMsgRpcRequest && net_tunnel_ptr != nullptr) {
+        net_tunnel_ptr->on_rpc_request(msg);
+        return;
+    }
+    blimp::net::MavlinkBridge::deliver_fn(ctx, msg);
+}
 
 // Кусок входящего MAVLink-потока из blimpnet -> link. Source::Net — свой
 // автомат разбора (контракт link.hpp: по одному на источник; потоки radio/usb/
@@ -167,8 +186,21 @@ int main()
     static blimp::net::Router net_router(net_cfg, esp_net);
     static blimp::net::NodeApp net_app(net_router, make_net_app_cfg());
     static blimp::net::MavlinkBridge net_bridge(net_router, net_app);
-    net_router.set_deliver(&blimp::net::MavlinkBridge::deliver_fn, &net_bridge);
+    static blimp::mavlink::MavlinkTunnel net_tunnel(net_router);
+    net_bridge_ptr = &net_bridge;
+    net_tunnel_ptr = &net_tunnel;
+    net_router.set_deliver(&on_net_deliver, &net_bridge);
     net_bridge.set_mavlink_sink(&on_net_mavlink, nullptr);
+    // Возвратный канал web-конфигуратора: входящий hex RPC -> тот же поток
+    // link, что TELEMETRY-unwrap моста (Source::Net).
+    net_tunnel.set_sink(&on_net_mavlink, nullptr);
+
+    // Параметры FC (ADR-0005): полная поверхность control::Params в
+    // стандартном протоколе MAVLink PARAM_* (одинаково через USB и blimpnet).
+    // Хранение — RAM (правки живут до перезагрузки — см. params.hpp).
+    static blimp::mavlink::ParamTable param_table;
+    (void)blimp::control::bind_params(param_table, controller.params());
+    link.set_params(&param_table);
 
     // Стадия: драйверы инициализированы (итого 5 моргов до этого места).
     // Далее — heartbeat: мигаем 2 Гц в основном цикле.
@@ -364,6 +396,9 @@ int main()
             // 0x10): best-effort, отказ транспорта кадр теряет (для сети),
             // суперцикл не блокируется.
             net_bridge.send_mavlink(tx_buf, tx_n);
+            // Возвратный канал web-конфигуратора (RPC pull через шлюз esp1:
+            // его консоль печатает только текст ответов RPC — см. tunnel.hpp).
+            net_tunnel.push(tx_buf, tx_n);
         }
 
         // Наблюдаемость blimpnet: раз в период — сводка принятого в STATUSTEXT
