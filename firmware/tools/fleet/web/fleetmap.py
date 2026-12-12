@@ -8,7 +8,10 @@
 * статус: «жив» (есть свежие позиции) / «нет данных» (позиций нет или они
   старше stale_after) — без выдумывания;
 * роль ACTIVE/STANDBY — назначает земля (дашборд, software-plan §3.6);
-  None — роль не назначена («нет данных»).
+  None — роль не назначена («нет данных»);
+* изменения (роли, переходы статуса «жив ↔ нет данных» = потеря/
+  восстановление связи) копятся отдельно и читаются drain_changes() —
+  бэкенд пишет их в журнал событий (D4).
 
 UWB-инфраструктура сейчас вне работ: якоря — только модель данных и
 отображение (конфигурация — через API карты, см. backend.fleet_configure).
@@ -53,12 +56,13 @@ def _round(value: float) -> float:
 class _Vehicle:
     """Аппарат на карте: трек позиций + роль (None — «нет данных»)."""
 
-    __slots__ = ("name", "track", "role")
+    __slots__ = ("name", "track", "role", "pub_status")
 
     def __init__(self, name: str):
         self.name = name
         self.track: list[tuple[float, float, float, float]] = []  # (x, y, z, t)
         self.role: str | None = None
+        self.pub_status: str | None = None  # последний опубликованный статус
 
 
 class FleetMap:
@@ -74,6 +78,7 @@ class FleetMap:
         self._hall: dict | None = None
         self._track_limit = self._check_limit(track_limit)
         self._stale_after = _num(stale_after, "stale_after")
+        self._changes: list[dict] = []
 
     # -- конфигурация
 
@@ -160,6 +165,7 @@ class FleetMap:
             vehicle.track.append((px, py, pz, t))
             if len(vehicle.track) > self._track_limit:
                 del vehicle.track[:-self._track_limit]
+            self._note_status(vehicle, "alive")  # свежие данные — «жив»
 
     def set_role(self, name: str, role: str | None) -> None:
         """Назначить роль аппарату («земля» назначает: ACTIVE = №N).
@@ -184,8 +190,58 @@ class FleetMap:
             if new_role == "ACTIVE":
                 for other in self._vehicles.values():
                     if other is not vehicle and other.role == "ACTIVE":
-                        other.role = "STANDBY"
-            vehicle.role = new_role
+                        self._note_role(other, "STANDBY")  # передача роли
+            self._note_role(vehicle, new_role)
+
+    def _note_role(self, vehicle: _Vehicle, role: str | None) -> None:
+        """Сменить роль, зафиксировав изменение (для журнала событий)."""
+        if vehicle.role == role:
+            return
+        self._changes.append({"kind": "role", "name": vehicle.name,
+                              "from": vehicle.role, "to": role})
+        vehicle.role = role
+
+    def _note_status(self, vehicle: _Vehicle, status: str) -> None:
+        """Опубликовать статус, зафиксировав переход (для журнала событий)."""
+        if vehicle.pub_status == status:
+            return
+        self._changes.append({"kind": "link", "name": vehicle.name,
+                              "from": vehicle.pub_status, "to": status})
+        vehicle.pub_status = status
+
+    def _status(self, vehicle: _Vehicle, now: float) -> tuple[str, float | None]:
+        """Статус аппарата на момент now (та же логика, что в snapshot)."""
+        if vehicle.track:
+            age = max(now - vehicle.track[-1][3], 0.0)
+            status = "alive" if age <= self._stale_after else "no_data"
+        else:
+            age = None
+            status = "no_data"
+        return status, age
+
+    def drain_changes(self) -> list[dict]:
+        """Накопленные изменения (роли/статусы) с прошлого вызова.
+
+        Статусы оцениваются на текущий момент (как в snapshot): потеря/
+        восстановление связи фиксируются даже без вызова snapshot. Изменения:
+        {"kind": "role"|"link", "name", "from", "to"} — from None у статуса
+        значит первый статус (появление аппарата). Порядок — хронологический.
+        """
+        with self._lock:
+            now = self._now()
+            for name in sorted(self._vehicles):
+                vehicle = self._vehicles[name]
+                status, _age = self._status(vehicle, now)
+                self._note_status(vehicle, status)
+            out = self._changes
+            self._changes = []
+        return out
+
+    def role_map(self) -> dict[str, str | None]:
+        """Имя аппарата -> роль (для связки с реестром SysID)."""
+        with self._lock:
+            return {name: vehicle.role
+                    for name, vehicle in self._vehicles.items()}
 
     # -- снимок
 
@@ -196,15 +252,13 @@ class FleetMap:
             vehicles = []
             for name in sorted(self._vehicles):
                 vehicle = self._vehicles[name]
+                status, age = self._status(vehicle, now)
                 if vehicle.track:
-                    x, y, z, t = vehicle.track[-1]
-                    age = max(now - t, 0.0)
-                    status = "alive" if age <= self._stale_after else "no_data"
+                    x, y, z, _t = vehicle.track[-1]
                     last = {"x": _round(x), "y": _round(y), "z": _round(z)}
                 else:
-                    age = None
-                    status = "no_data"
                     last = {"x": None, "y": None, "z": None}
+                self._note_status(vehicle, status)
                 track = [{"x": _round(px), "y": _round(py), "z": _round(pz)}
                          for px, py, pz, _t in vehicle.track]
                 vehicles.append({

@@ -210,6 +210,91 @@ class TestFleetMap(unittest.TestCase):
         self.assertEqual(names, ["aaa", "mmm", "zzz"])
 
 
+# ================================================================ изменения карты (D4)
+
+
+class TestFleetMapChanges(unittest.TestCase):
+    """Изменения карты для журнала событий: роли (в т.ч. передача) и связь."""
+
+    def setUp(self):
+        self.clock = FakeClock()
+        self.map = fleetmap.FleetMap(track_limit=5, stale_after=2.0,
+                                     now=self.clock)
+
+    def test_role_change_recorded(self):
+        self.map.set_role("air1", "ACTIVE")
+        self.assertEqual(self.map.drain_changes(), [
+            {"kind": "role", "name": "air1", "from": None, "to": "ACTIVE"},
+            # явное действие земли заводит аппарат: первый статус — «нет данных»
+            {"kind": "link", "name": "air1", "from": None, "to": "no_data"}])
+        self.assertEqual(self.map.drain_changes(), [])  # повторно — пусто
+
+    def test_role_same_value_no_change(self):
+        self.map.set_role("air1", "STANDBY")
+        self.map.drain_changes()
+        self.map.set_role("air1", "STANDBY")  # то же значение — не событие
+        self.assertEqual(self.map.drain_changes(), [])
+
+    def test_role_transfer_records_demotion(self):
+        self.map.set_role("air1", "ACTIVE")
+        self.map.drain_changes()
+        self.map.set_role("air2", "ACTIVE")  # передача роли (§3.6)
+        changes = self.map.drain_changes()
+        self.assertEqual(changes, [
+            {"kind": "role", "name": "air1", "from": "ACTIVE", "to": "STANDBY"},
+            {"kind": "role", "name": "air2", "from": None, "to": "ACTIVE"},
+            {"kind": "link", "name": "air2", "from": None, "to": "no_data"}])
+
+    def test_role_reset_recorded(self):
+        self.map.set_role("air1", "ACTIVE")
+        self.map.drain_changes()
+        self.map.set_role("air1", None)
+        self.assertEqual(self.map.drain_changes(), [
+            {"kind": "role", "name": "air1", "from": "ACTIVE", "to": None}])
+
+    def test_link_loss_and_restore(self):
+        self.map.report("air1", 1.0, 1.0, 0.0)
+        self.assertEqual(self.map.drain_changes(), [
+            {"kind": "link", "name": "air1", "from": None, "to": "alive"}])
+        self.clock.t += 3.0  # старше stale_after=2.0
+        self.assertEqual(self.map.drain_changes(), [
+            {"kind": "link", "name": "air1", "from": "alive", "to": "no_data"}])
+        self.map.report("air1", 2.0, 2.0, 0.0)  # восстановление
+        self.assertEqual(self.map.drain_changes(), [
+            {"kind": "link", "name": "air1", "from": "no_data", "to": "alive"}])
+        self.assertEqual(self.map.drain_changes(), [])
+
+    def test_status_evaluated_without_snapshot(self):
+        # переходы фиксируются в drain_changes и без вызова snapshot
+        self.map.report("air1", 1.0, 1.0, 0.0)
+        self.map.drain_changes()
+        self.clock.t += 5.0
+        changes = self.map.drain_changes()
+        self.assertEqual(changes[-1]["to"], "no_data")
+
+    def test_snapshot_evaluation_records_same_transition(self):
+        self.map.report("air1", 1.0, 1.0, 0.0)
+        self.map.snapshot()
+        self.map.drain_changes()  # сброс появления
+        self.clock.t += 5.0
+        self.map.snapshot()  # переход зафиксирован и без drain
+        changes = self.map.drain_changes()
+        self.assertEqual(changes, [
+            {"kind": "link", "name": "air1", "from": "alive", "to": "no_data"}])
+
+    def test_changes_mixed_chronological(self):
+        self.map.report("air1", 1.0, 1.0, 0.0)
+        self.map.set_role("air1", "ACTIVE")
+        changes = self.map.drain_changes()
+        self.assertEqual([c["kind"] for c in changes], ["link", "role"])
+
+    def test_role_map(self):
+        self.map.set_role("air1", "ACTIVE")
+        self.map.set_role("air2", "STANDBY")
+        self.assertEqual(self.map.role_map(),
+                         {"air1": "ACTIVE", "air2": "STANDBY"})
+
+
 # ================================================================ бэкенд: FakeBackend
 
 
