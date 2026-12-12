@@ -211,7 +211,12 @@ class OtaSender:
         candidate: tuple[int, int] | None = None
         while time.time() < deadline:
             self._drain()
-            fresh = [fr for (w, fr) in self.status_log if w > sent_at]
+            # Свежесть: ответ «не раньше отправки» (w >= sent_at). Метка w —
+            # время poll'а; при синхронном транспорте ответ на первый запрос
+            # поллит'ся в том же тике — строгое > отбрасывало бы его как
+            # stale и навязывало лишний обмен (ревью-fix1 NIT-2). Отсев
+            # настоящих запоздавших — предварительным drain выше.
+            fresh = [fr for (w, fr) in self.status_log if w >= sent_at]
             if fresh:
                 status, written = struct.unpack("<BI", fresh[-1].payload[:5])
                 if status != 0:

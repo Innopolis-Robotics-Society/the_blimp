@@ -118,7 +118,12 @@ void report_error(uint16_t src, uint8_t status, uint32_t written)
 void handle_start(uint16_t src, const uint8_t *data, size_t len)
 {
     if (g_reboot_pending) {
-        return;  // образ принят, узел перезагружается — новый обмен не ведём
+        // Образ принят, узел ждёт ребут: новую сессию НЕ принимаем и НЕ
+        // молчим (молчание + кэш давали ложный успех повторного запуска —
+        // ревью-fix1 MAJOR-1), а отвечаем явным отказом. Клиент поднимает
+        // «приёмник отверг данные: статус 1».
+        respond(src, static_cast<uint8_t>(Status::ErrBusy), 0);
+        return;
     }
     uint32_t size = 0;
     uint32_t crc = 0;
@@ -175,14 +180,11 @@ void handle_chunk(uint16_t src, const uint8_t *data, size_t len)
         return;
     }
     if (st == Status::ErrState) {
-        // Вне сессии (запоздалый повтор после END/сбоя): ErrState на провод
-        // не уходим — иначе клиент примет его за отказ образа (ревью
-        // MAJOR-2). Завершённая сессия — отвечаем кэшем, иначе молчим
-        // (клиент честно увидит тишину/таймаут).
-        if (g_end_done) {
-            respond(src, g_end_status, g_end_written);
-            g_last_end_ms = now_ms();
-        }
+        // Вне сессии (запоздалый повтор после END/сбоя/ребута): ErrState на
+        // провод не уходим (иначе клиент примет его за отказ — ревью MAJOR-2),
+        // но и кэшем НЕ отвечаем: чанк чужой/новой сессии неотличим от
+        // повтора завершённой, а ответ кэшем — ложный прогресс (ревью-fix1
+        // MAJOR-1). Молчим: честный тишина/таймаут у клиента.
         return;
     }
     if (st != Status::Ok) {

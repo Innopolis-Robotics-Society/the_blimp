@@ -147,7 +147,7 @@ class SimTarget:
         self.end_reply = None  # кэш ответа FILE_END (после фикса)
         self.error_reported = False
         self.end_requests = 0          # сколько END-запросов дошло до приложения
-        self.cache_responses = 0       # ответов из кэша (повторы END/чанков)
+        self.cache_responses = 0       # ответов из кэша END (повторы END)
         self.accepted = False          # образ принят, загрузка переключена
         self.rebooted = False
         self.reboot_after_end_requests = None  # None — ребут не моделировать
@@ -156,13 +156,16 @@ class SimTarget:
         self.router = blimp_router.Router(cfg, _TargetTransport(self))
 
     def reboot(self) -> None:
-        """Перезагрузка узла: свежая сессия (кэш END и приём — с нуля).
-        accepted/max_written сохраняются (загрузка уже переключена)."""
+        """Перезагрузка узла: свежая сессия (кэш END, приём и дедуп-кеш ядра
+        — с нуля, как в прошивке после esp_restart). accepted/max_written
+        сохраняются (загрузка уже переключена)."""
         self.acc = _Acc(legacy=self.legacy)
         self.image = bytearray()
         self.end_reply = None
         self.error_reported = False
         self.rebooted = True
+        cfg = blimp_router.NetConfig(node_id=TARGET)
+        self.router = blimp_router.Router(cfg, _TargetTransport(self))
 
     # -- эфир -> ядро -> OTA-обработчик (как recv_cb -> router -> ota_task)
     def on_air_frame(self, raw: bytes) -> None:
@@ -186,7 +189,10 @@ class SimTarget:
 
     def _handle_start(self, msg) -> None:
         if self.accepted and not self.rebooted:
-            return  # образ принят, узел ждёт ребут — обмен не ведём
+            # образ принят, узел ждёт ребут: явный отказ (ревью-fix1
+            # MAJOR-1: молчание + кэш давали ложный успех повторного запуска)
+            self._respond(ST_BUSY, 0)
+            return
         if len(msg.data) != 9:
             self._respond(ST_SIZE, 0)
             return
@@ -213,11 +219,10 @@ class SimTarget:
             self._respond(ST_OK, self.acc.written)
             return
         if st == ST_STATE and not self.legacy:
-            # Вне сессии (ревью MAJOR-2): ErrState на провод не уходим —
-            # завершённая сессия: кэш, иначе молчим.
-            if self.end_reply is not None:
-                self._respond(*self.end_reply)
-                self.cache_responses += 1
+            # Вне сессии (ревью MAJOR-2/MAJOR-1): ErrState на провод не
+            # уходим, но и кэшем не отвечаем (чанк новой сессии неотличим
+            # от повтора завершённой — ответ кэшем был бы ложным прогрессом).
+            # Молчим: у клиента честная тишина/таймаут.
             return
         if st != ST_OK:
             self._report_error(st, self.acc.written)  # legacy: любой сбой
@@ -314,6 +319,7 @@ class SimLink:
         self.bridged = False
         self.forward = 0           # кадров PC->цель (прямой путь)
         self.pc_end_requests = 0   # запросов FILE_END от PC (см. drop_if)
+        self.drop_fwd_if = None    # правило потерь ПРЯМОГО пути (по кадру)
         self._parser = codec.StreamParser()
 
     # -- serial API
@@ -328,6 +334,8 @@ class SimLink:
             if (f.type == codec.MsgType.FILE_END and f.len == 0
                     and f.src == 0):
                 self.pc_end_requests += 1
+            if self.drop_fwd_if is not None and self.drop_fwd_if(f):
+                continue  # кадр потерян на прямом пути (как в фактах — редко)
             self.target.on_air_frame(codec.encode_frame(f))
         return len(data)
 
@@ -515,14 +523,17 @@ class TestFixed(unittest.TestCase):
         # Потерян ИМЕННО ОТВЕТ-статус END (не ACK запроса — ревью MAJOR-1:
         # правило по содержимому кадра, не по номеру): повтор END с новым
         # seq — приёмник отвечает кэшем, успех подтверждён вторым обменом.
+        # Счётчики завязаны на потерю: без неё было бы 2 запроса/1 кэш,
+        # с потерей — 3/2 (ревью-fix1 NIT-1).
         link = SimLink(SimTarget(), ReverseLoss())
         link.loss.drop_if = _drop_first_end_status(link)
         msgs, err = _run(link, k_window=4)
         self.assertIsNone(err, err)
         self.assertEqual(bytes(link.target.image), IMAGE)
-        self.assertTrue(link.target.accepted)            # загрузка переключена
-        self.assertGreaterEqual(link.target.end_requests, 2)   # END повторялся
-        self.assertGreaterEqual(link.target.cache_responses, 1)  # ответ кэшем
+        self.assertTrue(link.target.accepted)               # загрузка переключена
+        self.assertGreaterEqual(link.loss.dropped, 1)       # потеря была
+        self.assertGreaterEqual(link.target.end_requests, 3)    # запрос + повтор + подтверждение
+        self.assertGreaterEqual(link.target.cache_responses, 2)  # ответы кэшем
 
     def test_end_lost_and_rebooted_honest_timeout(self):
         # Ревью MAJOR-2: все ответы END потеряны, узел перезагрузился
@@ -564,6 +575,100 @@ class TestFixed(unittest.TestCase):
                 sender.file_end()
         self.assertIn("нет FILE_END-статуса", str(cm.exception))
         self.assertNotIn("отверг", str(cm.exception))
+
+
+class TestRerunBeforeReboot(unittest.TestCase):
+    """Регрессия ревью-fix1 MAJOR-1: повторный запуск OTA до ребута узла
+    (кэш END жив, reboot_pending) — НЕ ложный успех, а явная ошибка;
+    после ребута — честный приём новой сессии.
+
+    Повторный запуск идёт напрямую через OtaSender с уникальным диапазоном
+    seq: в реальности (образ ~770 КБ) seq первого запуска вытесняются из
+    дедуп-кеша узла (32) и повторный START реально доходит до приложения
+    (иначе его съедает дедуп-повтор с re-ACK — отдельный маскировщик).
+    """
+
+    @staticmethod
+    def _image2() -> bytes:
+        # ТОТ ЖЕ размер, другие данные — худший случай для ложного успеха
+        return bytes((i * 17 + 3) & 0xFF for i in range(len(IMAGE)))
+
+    @staticmethod
+    def _run_direct(link, image, seq_start=500):
+        """Прогон ota-обмена напрямую (как ota_update, без safeio/моста в
+        модуле) — с seq_start, не коллидирующими с дедуп-кешем узла."""
+        msgs: list[str] = []
+        with _fast_time():
+            link.write(b"bridge\n")
+            sender = ota.OtaSender(ota.transports.SerialTransport(link),
+                                   TARGET, log=msgs.append)
+            sender.seq = seq_start
+            try:
+                sender.file_start(len(image), zlib.crc32(image) & 0xFFFFFFFF)
+                sender.transfer(image)
+                status, written = sender.file_end()
+                if status != 0:
+                    raise ota.OtaError(f"приёмник отверг образ: статус {status}")
+                if written != len(image):
+                    raise ota.OtaError(f"подтвердил {written}/{len(image)} Б")
+                msgs.append(f"OTA: образ принят ({written} Б)")
+            except ota.OtaError as e:
+                return msgs, str(e)
+        return msgs, None
+
+    def test_rerun_before_reboot_refused(self):
+        # Воспроизведение ревью-fix1: повторный запуск в окне до ребута.
+        # Требуется: явный отказ [ErrBusy] (не «образ принят»), образ 2 не
+        # записан.
+        link = SimLink(SimTarget(), ReverseLoss())
+        msgs1, err1 = _run(link)
+        self.assertIsNone(err1, err1)
+        self.assertTrue(link.target.accepted)
+        self.assertEqual(bytes(link.target.image), IMAGE)
+        image2 = self._image2()
+        msgs2, err2 = self._run_direct(link, image2)
+        self.assertIsNotNone(err2, "повторный запуск до ребута обязан упасть")
+        self.assertIn("статус 1", err2)      # явный отказ [ErrBusy][0]
+        self.assertNotIn("образ принят", "\n".join(msgs2))
+        self.assertNotEqual(bytes(link.target.image), image2)  # НЕ записан
+        self.assertEqual(link.target.max_written, len(IMAGE))  # только образ 1
+
+    def test_rerun_busy_reply_lost_still_no_false_success(self):
+        # Ответ [ErrBusy] потерян: клиент считает старт успешным
+        # (kernel-ACK), но чанки без сессии — МОЛЧАНИЕ (не ответ кэшем
+        # старой сессии!) => честный ступор, а не ложный успех (дыра,
+        # закрытая в fix-2: ответ кэшем на чанк был ложным прогрессом).
+        link = SimLink(SimTarget(), ReverseLoss())
+        _run(link)
+        image2 = self._image2()
+        state = {"dropped": False}
+
+        def drop_busy_reply(raw: bytes) -> bool:
+            f = codec.decode_frame(raw)
+            if (not state["dropped"] and f is not None and f.len >= 5
+                    and f.payload[0] == ST_BUSY):
+                state["dropped"] = True
+                return True
+            return False
+
+        link.loss.drop_if = drop_busy_reply
+        msgs2, err2 = self._run_direct(link, image2)
+        self.assertIsNotNone(err2, "чанки без сессии не дают успеха")
+        self.assertIn("тишина", err2)        # честный таймаут прогресса
+        self.assertNotIn("образ принят", "\n".join(msgs2))
+        self.assertNotEqual(bytes(link.target.image), image2)
+        self.assertEqual(link.target.max_written, len(IMAGE))
+
+    def test_rerun_after_reboot_accepted(self):
+        # После ребута повторный запуск — честный приём (образ реально пишется).
+        link = SimLink(SimTarget(), ReverseLoss())
+        _run(link)
+        link.target.reboot()
+        link.bridged = False
+        image2 = self._image2()
+        msgs2, err2 = _run(link, image=image2)
+        self.assertIsNone(err2, err2)
+        self.assertEqual(bytes(link.target.image), image2)
 
 
 class TestStableOverLossyLink(unittest.TestCase):
