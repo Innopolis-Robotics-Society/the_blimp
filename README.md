@@ -85,3 +85,4 @@ Web-интерфейсы: `python3 -m firmware.tools.fleet web` (дашборд 
 | **M4 — «Флот»** | Два аппарата: роли, Model Match, сетевой мониторинг | ⬜ |
 
 > Детальные статусы и критерии — в [roadmap](backlog/roadmap.md).
+> Живая доска задач: **[The Blimp Project](https://github.com/orgs/Innopolis-Robotics-Society/projects/3)**.
