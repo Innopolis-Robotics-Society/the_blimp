@@ -4,7 +4,7 @@ tests/test_net_route.cpp (route_table_learn_and_select).
 
 import unittest
 
-from tools.blimpnet.route import MAX_COST, RouteTable
+from tools.blimpnet.route import MAX_COST, MAX_ROUTES, RouteTable
 
 
 class TestRouteTable(unittest.TestCase):
@@ -41,11 +41,28 @@ class TestRouteTable(unittest.TestCase):
         self.assertTrue(t.learn(5, 2, MAX_COST))  # «яд»
         self.assertIsNone(t.next_hop(5))
 
+    def test_base_node_id_and_slot_reuse(self):
+        # 0x0000 (kNodeBase, база) — легальный адрес: маршруты к базе и
+        # через базу учатся как любые другие (1:1 с tests/test_net_route.cpp).
+        t = RouteTable()
+        self.assertTrue(t.learn(0, 0, 1))   # прямой сосед — база
+        self.assertTrue(t.learn(3, 0, 2))   # к 3 через базу (next_hop = 0)
+        self.assertEqual(t.next_hop(0), (0, 1))
+        self.assertEqual(t.next_hop(3), (0, 2))
+
+        # Слоты переиспользуются после invalidate_neighbor (1:1 с C++).
+        full = RouteTable()
+        for i in range(1, MAX_ROUTES + 1):
+            self.assertTrue(full.learn(i, i, 1))
+        self.assertFalse(full.learn(100, 100, 1))  # таблица полна
+        full.invalidate_neighbor(5)
+        self.assertTrue(full.learn(100, 100, 1))   # слот переиспользован
+
     def test_rejects_bad_args(self):
         t = RouteTable()
-        self.assertFalse(t.learn(0, 2, 1))
+        # Только broadcast-адреса и нулевая стоимость — «мимо аргументы».
         self.assertFalse(t.learn(0xFFFF, 2, 1))
-        self.assertFalse(t.learn(3, 0, 1))
+        self.assertFalse(t.learn(3, 0xFFFF, 1))
         self.assertFalse(t.learn(3, 2, 0))
 
     def test_route_dump(self):

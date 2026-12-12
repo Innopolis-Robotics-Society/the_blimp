@@ -99,6 +99,17 @@ inline size_t make_rpc_request_v1(uint8_t *out, size_t cap,
 }
 
 // Проверка payload v1: формат + тег (без anti-replay — см. RpcAuthGate).
+// Тег сравнивается constant-time (без раннего выхода по байтам) — правило
+// хорошего тона для auth-кода; зеркало: hmac.compare_digest в auth.py.
+inline bool auth_tag_equal(const uint8_t *a, const uint8_t *b, size_t len)
+{
+    uint8_t diff = 0;
+    for (size_t i = 0; i < len; ++i) {
+        diff = static_cast<uint8_t>(diff | (a[i] ^ b[i]));
+    }
+    return diff == 0;
+}
+
 inline RpcAuthStatus verify_rpc_request_v1(const uint8_t key[kRpcAuthKeyLen],
                                            const uint8_t *data, size_t len,
                                            RpcRequestV1 *out = nullptr)
@@ -117,10 +128,8 @@ inline RpcAuthStatus verify_rpc_request_v1(const uint8_t key[kRpcAuthKeyLen],
     req.cmd_len = len - kRpcReqV1HeaderLen;
     uint8_t tag[kRpcAuthTagLen];
     rpc_auth_tag(key, req.req_id, req.counter, req.cmd, req.cmd_len, tag);
-    for (size_t i = 0; i < kRpcAuthTagLen; ++i) {
-        if (tag[i] != data[5 + i]) {
-            return RpcAuthStatus::kBadTag;
-        }
+    if (!auth_tag_equal(tag, data + 5, kRpcAuthTagLen)) {
+        return RpcAuthStatus::kBadTag;
     }
     if (out != nullptr) {
         *out = req;

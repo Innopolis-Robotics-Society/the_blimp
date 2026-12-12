@@ -116,6 +116,41 @@ struct Diamond {
     }
 };
 
+// Цепочка через БАЗУ: x(5) — base(0) — y(3); у базы два интерфейса.
+struct Chain {
+    MemMedium m1;
+    MemMedium m2;
+    Node x;
+    Node base;
+    Node y;
+    MemPort base2;
+
+    Chain() : x(m1, 5, 15000), base(m1, 0, 15000), y(m2, 3, 15000), base2(m2)
+    {
+        base2.bind(base.router);
+        base.fan.add(&base2);
+    }
+
+    void pump_all()
+    {
+        for (int i = 0; i < 64; ++i) {
+            if (m1.pump() + m2.pump() == 0) {
+                return;
+            }
+        }
+    }
+
+    void hello_round()
+    {
+        for (int pass = 0; pass < 2; ++pass) {
+            x.router.send_hello(0, 0);
+            base.router.send_hello(0, 0);
+            y.router.send_hello(0, 0);
+            pump_all();
+        }
+    }
+};
+
 }  // namespace
 
 TEST(route_table_learn_and_select)
@@ -161,11 +196,37 @@ TEST(route_table_learn_and_select)
     CHECK(t.learn(5, 2, RouteTable::kMaxCost));
     CHECK(!t.next_hop(5, nh, cost));
 
-    // Некорректные аргументы.
-    CHECK(!t.learn(0, 2, 1));
+    // Некорректные аргументы: только broadcast-адреса и нулевая стоимость
+    // (0x0000 — ЛЕГАЛЬНЫЙ адрес базы, см. route_base_node_id).
     CHECK(!t.learn(kNodeBroadcast, 2, 1));
-    CHECK(!t.learn(3, 0, 1));
+    CHECK(!t.learn(3, kNodeBroadcast, 1));
     CHECK(!t.learn(3, 2, 0));
+}
+
+TEST(route_base_node_id_and_slot_reuse)
+{
+    // 0x0000 (kNodeBase, база/земля) — легальный node id: маршруты к базе
+    // и через базу учатся как любые другие (MAJOR-1 ревью).
+    RouteTable t;
+    uint16_t nh = 0;
+    uint8_t cost = 0;
+    CHECK(t.learn(0, 0, 1));   // прямой сосед — база
+    CHECK(t.learn(3, 0, 2));   // к 3 через базу (next_hop = 0x0000)
+    CHECK(t.next_hop(0, nh, cost));
+    CHECK(nh == 0);
+    CHECK(cost == 1);
+    CHECK(t.next_hop(3, nh, cost));
+    CHECK(nh == 0);
+    CHECK(cost == 2);
+
+    // Слоты таблицы переиспользуются после потери соседа (как C++ alloc).
+    RouteTable full;
+    for (uint16_t i = 1; i <= RouteTable::kMaxRoutes; ++i) {
+        CHECK(full.learn(i, i, 1));
+    }
+    CHECK(!full.learn(100, 100, 1));  // таблица полна
+    full.invalidate_neighbor(5);
+    CHECK(full.learn(100, 100, 1));   // освободившийся слот переиспользован
 }
 
 TEST(route_chain_a_b_c_uses_next_hop)
@@ -239,6 +300,39 @@ TEST(route_flood_fallback_without_routes)
     CHECK(net.c.cap.count == 1);
     CHECK(net.b.router.stats().forwarded >= 1);
     CHECK(net.d.router.stats().forwarded >= 1);
+}
+
+TEST(route_to_and_through_base)
+{
+    // База (0x0000) — полноценный участник next-hop маршрутизации:
+    // маршрут К базе (next_hop = 0x0000) и ЧЕРЕЗ базу (база — реле).
+    Chain net;
+    net.hello_round();
+
+    uint16_t nh = 0;
+    uint8_t cost = 0;
+    // К базе: x(5) -> base(0) напрямую.
+    CHECK(net.x.router.routes().next_hop(0, nh, cost));
+    CHECK(nh == 0);
+    CHECK(cost == 1);
+    // Через базу: x(5) -> y(3) next_hop = 0x0000 (база-реле).
+    CHECK(net.x.router.routes().next_hop(3, nh, cost));
+    CHECK(nh == 0);
+    CHECK(cost == 2);
+
+    // Доставка К базе по маршруту (next_hop = 0x0000).
+    CHECK(net.x.router.send(0, kMsgTelemetry, nullptr, 0) != kSeqInvalid);
+    net.pump_all();
+    CHECK(net.base.cap.count == 1);
+    CHECK(net.base.cap.items[0].src == 5);
+
+    // Доставка ЧЕРЕЗ базу: база форвардит кадр с чужим dst.
+    const uint32_t base_fwd = net.base.router.stats().forwarded;
+    CHECK(net.x.router.send(3, kMsgCommand, nullptr, 0) != kSeqInvalid);
+    net.pump_all();
+    CHECK(net.y.cap.count == 1);
+    CHECK(net.y.cap.items[0].src == 5);
+    CHECK(net.base.router.stats().forwarded == base_fwd + 1);  // реле — база
 }
 
 int main()

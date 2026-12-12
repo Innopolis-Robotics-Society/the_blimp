@@ -40,14 +40,6 @@ inline uint16_t crc16_ccitt_false(const uint8_t *data, size_t len)
 
 /* ==================== Кодирование/декодирование ==================== */
 
-// Длина заголовка по версии из ver/flags (2/3 — резерв, как v0 для разбора).
-constexpr size_t header_len_of(uint8_t ver_flags)
-{
-    return ((ver_flags & kVersionMask) >> kVersionShift) == kProtoVersion1
-               ? kHeaderLenV1
-               : kHeaderLen;
-}
-
 // Кодирует кадр в буфер: заголовок + payload + crc16 (LE). Версия — из
 // ver_flags кадра (v0 — 11-байтный заголовок, v1 — 13-байтный с next_hop).
 // Возвращает длину кадра или 0: len > kMaxPayload / cap мало / версия 2..3.

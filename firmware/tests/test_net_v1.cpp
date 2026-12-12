@@ -205,6 +205,15 @@ TEST(v1_encode_rejects_reserved_version)
     f.payload[0] = 1;
     uint8_t buf[kMaxFrameLen];
     CHECK(encode_frame(f, buf, sizeof buf) == 0);
+
+    // Отказ send() (версия 2..3) учитывается в stats().send_failed —
+    // наравне с остальными отказами send().
+    MemMedium m;
+    Node a(m, 1, kProtoVersion1);
+    Node b(m, 2, kProtoVersion1);
+    CHECK(a.router.send(2, kMsgTelemetry, nullptr, 0, false, 2) ==
+          kSeqInvalid);
+    CHECK(a.router.stats().send_failed == 1);
 }
 
 TEST(v0_v1_share_one_stream)

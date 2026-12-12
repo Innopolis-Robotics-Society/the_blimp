@@ -110,6 +110,7 @@ public:
         uint8_t buf[kMaxFrameLen];
         const size_t n = encode_frame(f, buf, sizeof buf);
         if (n == 0) {
+            ++stats_.send_failed;  // версия 2..3 / отказ кодирования
             return kSeqInvalid;
         }
         if (ack) {
@@ -156,12 +157,14 @@ public:
             const size_t n = make_frag_payload(type, payload, len, i, f.payload,
                                                kMaxPayload);
             if (n == 0) {
+                ++stats_.send_failed;
                 return kSeqInvalid;
             }
             f.len = static_cast<uint8_t>(n);
             uint8_t buf[kMaxFrameLen];
             const size_t frame_len = encode_frame(f, buf, sizeof buf);
             if (frame_len == 0) {
+                ++stats_.send_failed;  // версия 2..3 / отказ кодирования
                 return kSeqInvalid;
             }
             if (ack) {

@@ -62,13 +62,18 @@ def make_rpc_request_v1(key: bytes, req_id: int, counter: int,
 
 
 def verify_rpc_request_v1(key: bytes, data: bytes) -> tuple[RpcAuthStatus, RpcRequestV1 | None]:
-    """Проверка payload v1: формат + тег (без anti-replay — см. RpcAuthGate)."""
+    """Проверка payload v1: формат + тег (без anti-replay — см. RpcAuthGate).
+
+    Тег сравнивается constant-time (hmac.compare_digest; зеркало
+    auth_tag_equal в net_auth.hpp).
+    """
     if data is None or len(data) <= RPC_REQ_V1_HEADER_LEN or len(data) > 240:
         return RpcAuthStatus.BAD_FORMAT, None
     req_id = data[0]
     counter = int.from_bytes(data[1:5], "little")
     cmd = data[RPC_REQ_V1_HEADER_LEN:]
-    if rpc_auth_tag(key, req_id, counter, cmd) != data[5:5 + RPC_AUTH_TAG_LEN]:
+    expected = rpc_auth_tag(key, req_id, counter, cmd)
+    if not hmac.compare_digest(expected, data[5:5 + RPC_AUTH_TAG_LEN]):
         return RpcAuthStatus.BAD_TAG, None
     return RpcAuthStatus.OK, RpcRequestV1(req_id=req_id, counter=counter, cmd=cmd)
 

@@ -35,12 +35,14 @@ public:
     static constexpr uint8_t kMaxCost = 15;    // дальше — «недостижимо»
 
     // Учит маршрут: dst достижим через via за cost хопов (cost=1, dst==via —
-    // прямой сосед). cost == kMaxCost — «яд»: маршрут через via отбрасывается.
-    // false — аргументы мимо / таблица полна и новый маршрут хуже всех.
+    // прямой сосед). 0x0000 (kNodeBase, база/земля) — ЛЕГАЛЬНЫЙ адрес:
+    // маршруты к базе и через базу учатся как любые другие.
+    // cost == kMaxCost — «яд»: маршрут через via отбрасывается.
+    // false — аргументы мимо (broadcast-адреса, cost == 0) / таблица полна
+    // и новый маршрут хуже всех.
     bool learn(uint16_t dst, uint16_t via, uint8_t cost)
     {
-        if (dst == 0 || dst == kNodeBroadcast || via == 0 ||
-            via == kNodeBroadcast || cost == 0) {
+        if (dst == kNodeBroadcast || via == kNodeBroadcast || cost == 0) {
             return false;
         }
         if (cost >= kMaxCost) {

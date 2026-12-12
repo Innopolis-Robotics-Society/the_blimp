@@ -41,9 +41,11 @@ class RouteTable:
 
     def learn(self, dst: int, via: int, cost: int) -> bool:
         """Учит маршрут dst через via за cost хопов (dst==via, cost=1 —
-        прямой сосед). cost >= MAX_COST — «яд»: маршрут через via отбрасывается.
+        прямой сосед). 0x0000 (kNodeBase, база/земля) — ЛЕГАЛЬНЫЙ адрес:
+        маршруты к базе и через базу учатся как любые другие.
+        cost >= MAX_COST — «яд»: маршрут через via отбрасывается.
         """
-        if dst in (0, 0xFFFF) or via in (0, 0xFFFF) or cost == 0:
+        if dst == 0xFFFF or via == 0xFFFF or cost == 0:
             return False
         if cost >= MAX_COST:
             self._invalidate_pair(dst, via)
@@ -124,6 +126,14 @@ class RouteTable:
         return None
 
     def _alloc(self, dst: int) -> _RouteEntry | None:
+        # Слоты переиспользуются (1:1 с C++): освободившаяся запись
+        # (invalidate_neighbor / яд) отдаётся новому маршруту.
+        for entry in self._entries:
+            if not entry.used:
+                entry.dst = dst
+                entry.used = True
+                entry.cand = [RouteCandidate() for _ in range(CANDIDATES)]
+                return entry
         if len(self._entries) >= MAX_ROUTES:
             return None
         entry = _RouteEntry(dst=dst, used=True)
