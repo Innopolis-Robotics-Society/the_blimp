@@ -17,6 +17,13 @@ D4 (issue #29): поверх карты флота — реестр SysID (web/s
 наблюдений из монитора/внешнего feed по источникам) и журнал событий
 (web/eventlog.py: роли, потеря/восстановление связи, команды оператора,
 полученные статусы). Роли ACTIVE/STANDBY живут в FleetMap (не дублируются).
+
+D3 (issue #28): миссии из браузера (web/mission.py) — клик точек -> заливка
+через MissionTransport -> выполнение -> статус/прогресс. Исполнитель в e2e
+«в симе» — настоящий сим-контур (web/simrunner.py: mission_host поверх
+scenario_loop::Vehicle + WaypointMission); кинематическая фикстура (SimVehicle)
+— юнит-фикстура. Заливка на реальный FC (MAVLink MISSION) — точка расширения
+D3-перехода, сейчас транспорт миссий только в сим-контуре (FakeBackend).
 """
 
 from __future__ import annotations
@@ -43,6 +50,7 @@ import rawcmd
 import safeio
 from esptool_client import ChipInfo, Esptool
 from web import eventlog, fleetmap
+from web import mission as mission_mod
 from web import sysid as sysid_mod
 
 
@@ -291,13 +299,16 @@ class _MonitorHandle:
 class Backend:
     """Интерфейс бэкенда (реализуют RealBackend и FakeBackend)."""
 
-    def __init__(self, now=None, event_limit: int = eventlog.DEFAULT_LIMIT):
+    def __init__(self, now=None, event_limit: int = eventlog.DEFAULT_LIMIT,
+                 mission_transport: mission_mod.MissionTransport | None = None):
         # now — инжектируемые часы (тесты: FakeClock); None = штатные часы:
         # возрасты данных — monotonic, таймстампы журнала — wall-clock.
         clock = now if now is not None else time.monotonic
         self.jobs = JobRunner(on_start=self._job_event)
         self.fleet = fleetmap.FleetMap(now=clock)
         self.sysids = sysid_mod.SysIdRegistry(now=clock)
+        self.missions = mission_mod.MissionManager(
+            mission_transport or mission_mod.UnsupportedMissionTransport())
         self.events = eventlog.EventLog(
             limit=event_limit, now=now if now is not None else time.time)
         self._monitor: _MonitorHandle | None = None
@@ -428,6 +439,64 @@ class Backend:
         """Подкачка позиций в карту перед снимком (по умолчанию — не нужна)."""
         pass
 
+    # -- миссии (D3: клик точек -> заливка -> выполнение)
+
+    def mission_points(self, target: str, points) -> dict:
+        """Список точек миссии (замена: правки/удаление/очистка) -> снимок."""
+        try:
+            out = self.missions.set_points(target, points)
+        except mission_mod.MissionError as e:
+            raise BackendError(str(e)) from e
+        self._flush_model_events()
+        return out
+
+    def mission_upload(self, target: str) -> dict:
+        """Залить миссию аппарату (через MissionTransport) -> снимок."""
+        try:
+            out = self.missions.upload(target)
+        except mission_mod.MissionError as e:
+            raise BackendError(str(e)) from e
+        self._flush_model_events()
+        return out
+
+    def mission_start(self, target: str) -> dict:
+        """Начать выполнение залитой миссии -> снимок."""
+        try:
+            out = self.missions.start(target)
+        except mission_mod.MissionError as e:
+            raise BackendError(str(e)) from e
+        self._flush_model_events()
+        return out
+
+    def mission_cancel(self, target: str) -> dict:
+        """Отменить миссию -> снимок."""
+        try:
+            out = self.missions.cancel(target)
+        except mission_mod.MissionError as e:
+            raise BackendError(str(e)) from e
+        self._flush_model_events()
+        return out
+
+    def mission_state(self) -> list[dict]:
+        """Снимок всех миссий: точки, состояние, текущая точка (прогресс)."""
+        self._flush_model_events()
+        return self.missions.snapshot()
+
+    def _mission_note(self, target: str, x: float, y: float, z: float) -> None:
+        """Позиция аппарата миссии (сим-контур/фикстура) -> карта (сим-feed).
+
+        Тот же канал, что POST /api/fleet/position.
+        """
+        self.fleet_report(target, x, y, z)
+
+    def _mission_position_of(self, target: str):
+        """Текущая позиция аппарата на карте (стартовая точка сим-аппарата)."""
+        self._fleet_feed()  # свежие позиции (как перед снимком карты)
+        for vehicle in self.fleet.snapshot()["vehicles"]:
+            if vehicle["name"] == target and vehicle["x"] is not None:
+                return vehicle["x"], vehicle["y"], vehicle["z"]
+        return None
+
     def _fleet_note(self, handle: _MonitorHandle) -> None:
         """Адаптер телеметрии -> карта: LOCAL_POSITION_NED -> позиция аппарата.
 
@@ -521,6 +590,8 @@ class Backend:
                 "status",
                 f"новый SysID {change['sysid']} (источник: {change['source']})",
                 f"SysID {change['sysid']}")
+        for change in self.missions.drain_changes():
+            self._log_event("mission", change["message"], change["target"])
 
     def _sysid_note(self, handle: _MonitorHandle, data: bytes) -> None:
         """Адаптер телеметрии -> реестр SysID: MAVLink-кадры -> наблюдения.
@@ -847,8 +918,20 @@ class FakeBackend(Backend):
     }
 
     def __init__(self, step_delay: float = 0.25, now=None,
-                 event_limit: int = eventlog.DEFAULT_LIMIT):
-        super().__init__(now=now, event_limit=event_limit)
+                 event_limit: int = eventlog.DEFAULT_LIMIT,
+                 mission_transport: mission_mod.MissionTransport | None = None):
+        # Миссии — через транспорт (D3): по умолчанию кинематическая фикстура
+        # (SimMissionTransport); e2e «в симе» подключает настоящий сим-контур
+        # (web/simrunner.SimProcessTransport -> mission_host). Позиции аппарата
+        # миссии уходят в карту, стартовая точка — текущая позиция на карте.
+        if mission_transport is None:
+            mission_transport = mission_mod.SimMissionTransport()
+        super().__init__(now=now, event_limit=event_limit,
+                         mission_transport=mission_transport)
+        if hasattr(mission_transport, "on_position"):
+            mission_transport.on_position = self._mission_note
+        if hasattr(mission_transport, "position_of"):
+            mission_transport.position_of = self._mission_position_of
         self.step_delay = step_delay
         self._started = time.time()
         self._fleet_t0 = time.monotonic()
@@ -1138,5 +1221,7 @@ class FakeBackend(Backend):
         """Траектории air1/air2 по текущему времени — растущие треки без железа."""
         t = time.monotonic() - self._fleet_t0
         for name, motion in self._FLEET_MOTION.items():
+            if self.missions.owns(name):
+                continue  # позицией владеет аппарат миссии (D3)
             x, y, z = motion(t)
             self.fleet.report(name, x, y, z)
