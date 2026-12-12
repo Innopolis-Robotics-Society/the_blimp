@@ -356,10 +356,13 @@ void handle_uart(AppContext *ctx, char *arg)
     long rx = 0;
     const int n = std::sscanf(arg, "%ld %ld %ld", &baud, &tx, &rx);
     const bool baud_ok = n >= 1 && baud > 0 && baud <= 2000000;
-    const bool pins_ok = n == 1 ||
-                         (n == 3 && tx >= 0 && tx <= 48 && rx >= 0 && rx <= 48);
+    // Пины: GPIO 0..48, кроме flash 26..32 (заведомо нерабочая раскладка),
+    // tx и rx — разные. Пины меняются строго парой.
+    const bool pins_ok =
+        n == 1 || (n == 3 && tx >= 0 && tx <= 48 && rx >= 0 && rx <= 48 &&
+                   tx != rx && (tx < 26 || tx > 32) && (rx < 26 || rx > 32));
     if (!baud_ok || !pins_ok) {
-        out("usage: uart [<baud> [tx rx]]  (GPIO 0..48)\n");
+        out("usage: uart [<baud> [tx rx]]  (GPIO 0..48 без 26..32, tx != rx)\n");
         return;
     }
     cfg.uart_baud = static_cast<int>(baud);

@@ -27,6 +27,7 @@
 #include "core/net/net_mavlink_bridge.hpp"
 #include "drivers/dshot_stm32.hpp"
 #include "drivers/imu_icm42688.hpp"
+#include "drivers/rng_stm32.hpp"
 #include "drivers/uart_stm32.hpp"
 #include "drivers/usb_cdc_stm32.hpp"
 
@@ -91,39 +92,23 @@ private:
 // net_router.on_bytes() в этом же тике суперцикла.
 blimp::mavlink::Event net_events = blimp::mavlink::Event::None;
 
-// Кусок входящего MAVLink-потока из blimpnet -> link. Source::Usb — общий
-// автомат разбора с USB CDC (у link пока два источника; ограничение —
-// см. handoff-uart-fc-esp: при активных двух потоках кадры могут рваться).
+// Кусок входящего MAVLink-потока из blimpnet -> link. Source::Net — свой
+// автомат разбора (контракт link.hpp: по одному на источник; потоки radio/usb/
+// net рвутся независимо и не теряют кадры друг друга).
 void on_net_mavlink(void *, const uint8_t *bytes, size_t len)
 {
-    net_events |= link.parse(bytes, len, blimp::mavlink::Link::Source::Usb);
-}
-
-// Стартовое значение seq — случайное (спека blimpnet: иначе кадры после
-// ребута коллидируют со старыми (src, seq) в дедуп-кеше соседей и
-// отбрасываются). Источник — аппаратный RNG F722 (PLL48CLK — тот же 48-МГц
-// домен, что у живого USB); при отказе — смесь тиков/циклов (худший случай:
-// первые кадры задержатся до вытеснения из дедуп-кеша соседа, не более).
-uint16_t net_seq_seed()
-{
-    __HAL_RCC_RNG_CLK_ENABLE();
-    RNG->CR |= RNG_CR_RNGEN;
-    for (uint32_t i = 0; i < 100000U; ++i) {
-        if ((RNG->SR & RNG_SR_DRDY) != 0U) {
-            const uint32_t r = RNG->DR;
-            RNG->CR &= ~RNG_CR_RNGEN;
-            return static_cast<uint16_t>(r ^ (r >> 16));
-        }
-    }
-    RNG->CR &= ~RNG_CR_RNGEN;
-    return static_cast<uint16_t>(HAL_GetTick() ^ (DWT->CYCCNT >> 8));
+    net_events |= link.parse(bytes, len, blimp::mavlink::Link::Source::Net);
 }
 
 blimp::net::NetConfig make_net_cfg()
 {
     blimp::net::NetConfig cfg;
     cfg.node_id = static_cast<uint16_t>(BLIMP_NODE_ID);
-    cfg.seq_start = net_seq_seed();
+    // Стартовое значение seq — случайное (спека blimpnet: иначе кадры после
+    // ребута коллидируют со старыми (src, seq) в дедуп-кеше соседей).
+    // Источник — аппаратный RNG (drivers/rng_stm32: «на железе — RNG»).
+    const uint32_t r = blimp::drivers::random_u32();
+    cfg.seq_start = static_cast<uint16_t>(r ^ (r >> 16));
     return cfg;
 }
 

@@ -7,8 +7,8 @@
 //
 // Мост FC ↔ сеть (задача «UART FC ↔ esp1»):
 //   - наружу: кусок исходящего MAVLink-потока (телеметрия FC) оборачивается в
-//     TELEMETRY-сообщение; кусок длиннее 240 Б идёт фрагментацией (net_frag;
-//     лимит сборки приёмника — 948 Б, см. handoff-uart-fc-esp-2026-12-12);
+//     TELEMETRY-сообщение; кусок длиннее 240 Б идёт фрагментацией (net_frag,
+//     до kMaxMavlinkChunkLen — см. ниже);
 //   - внутрь: TELEMETRY с подтипом MAVLink разворачивается обратно в поток и
 //     отдаётся колбэку (в mavlink::Link интеграционный слой);
 //   - service-сообщения (PING -> PONG и т.п.) потребляет NodeApp; всё
@@ -25,13 +25,21 @@ namespace blimp::net {
 // Подтипы payload TELEMETRY (0x10): первый байт payload.
 constexpr uint8_t kTelemetryMavlink = 0x01;  // кусок MAVLink-потока
 
+// Практический предел куска MAVLink в TELEMETRY: сборка фрагментов ограничена
+// ЧЕТЫРЬМЯ фрагментами (948 Б payload = 4 * kFragChunkSize) из-за латентного
+// бага net_frag (сообщения 949..1024 Б не собираются на приёмнике; фикс —
+// отдельная задача, см. handoff-uart-fc-esp-2026-12-12 «Ловушки» №5).
+// API отвергает большие куски, чтобы не было молчаливого пути
+// «принято send_mavlink -> не доставлено приёмнику».
+constexpr size_t kMaxMavlinkChunkLen = 4 * kFragChunkSize - 1;  // 947 (байт подтипа)
+
 // Оборачивает кусок MAVLink-потока в payload TELEMETRY-сообщения:
-// [подтип][байты...]. 0 — не влезло (пусто / cap / > kMaxMessageLen).
+// [подтип][байты...]. 0 — не влезло (пусто / cap / > kMaxMavlinkChunkLen).
 inline size_t make_mavlink_payload(uint8_t *out, size_t cap,
                                    const uint8_t *bytes, size_t len)
 {
-    if (out == nullptr || bytes == nullptr || len == 0 || cap < 1 + len ||
-        1 + len > kMaxMessageLen) {
+    if (out == nullptr || bytes == nullptr || len == 0 ||
+        len > kMaxMavlinkChunkLen || cap < 1 + len) {
         return 0;
     }
     out[0] = kTelemetryMavlink;
@@ -89,12 +97,12 @@ public:
     }
 
     // Кусок исходящего MAVLink-потока -> TELEMETRY-сообщение (best-effort).
-    // len <= kMaxMessageLen - 1; длиннее kMaxPayload идёт фрагментацией.
+    // len <= kMaxMavlinkChunkLen (947); длиннее kMaxPayload идёт фрагментацией.
     // Возвращает seq сообщения или kSeqInvalid.
     uint16_t send_mavlink(const uint8_t *bytes, size_t len,
                           uint16_t dst = kNodeBroadcast)
     {
-        uint8_t payload[kMaxMessageLen];
+        uint8_t payload[kMaxMavlinkChunkLen + 1];
         const size_t n = make_mavlink_payload(payload, sizeof payload, bytes, len);
         if (n == 0) {
             ++stats_.tx_failed;

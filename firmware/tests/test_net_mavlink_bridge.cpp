@@ -229,10 +229,28 @@ TEST(bridge_tx_rejects_too_long)
 
     uint8_t mav[kMaxMessageLen];
     std::memset(mav, 0x5A, sizeof mav);
-    CHECK(fc.bridge.send_mavlink(mav, sizeof mav) == kSeqInvalid);  // 1 + 1024 > 1024
+    // Граница доставки: куски > kMaxMavlinkChunkLen не собираются на
+    // приёмнике (латентный баг net_frag, «Ловушки» №5) — API их отвергает,
+    // чтобы не было молчаливой потери «отправлено -> не доставлено».
+    CHECK(fc.bridge.send_mavlink(mav, kMaxMavlinkChunkLen + 1) == kSeqInvalid);
+    CHECK(fc.bridge.send_mavlink(mav, sizeof mav) == kSeqInvalid);
     CHECK(fc.bridge.send_mavlink(mav, 0) == kSeqInvalid);
-    CHECK(fc.bridge.stats().tx_failed == 2);
+    CHECK(fc.bridge.stats().tx_failed == 3);
     CHECK(fc.bridge.stats().tx_msgs == 0);
+
+    CHECK(fc.bridge.send_mavlink(mav, kMaxMavlinkChunkLen) != kSeqInvalid);
+    CHECK(fc.bridge.stats().tx_msgs == 1);
+    for (int i = 0; i < 8 && peer.cap.count == 0; ++i) {
+        ether.pump();
+    }
+    CHECK(peer.cap.count == 1);
+    CHECK(peer.cap.items[0].len == 1 + kMaxMavlinkChunkLen);  // 4 фрагмента
+    const uint8_t *chunk = nullptr;
+    size_t chunk_len = 0;
+    CHECK(parse_mavlink_payload(peer.cap.items[0].data,
+                                peer.cap.items[0].len, chunk, chunk_len));
+    CHECK(chunk_len == kMaxMavlinkChunkLen);
+    CHECK(std::memcmp(chunk, mav, kMaxMavlinkChunkLen) == 0);
 }
 
 TEST(bridge_rx_to_sink)
@@ -281,6 +299,8 @@ TEST(bridge_service_ping_consumed)
     CHECK(peer.cap.items[0].type == kMsgPong);
     CHECK(peer.cap.items[0].src == 1);
     CHECK(peer.cap.items[0].len == sizeof ts);
+    // PONG — эхо payload PING (таймстамп для RTT) — байт в байт.
+    CHECK(std::memcmp(peer.cap.items[0].data, ts, sizeof ts) == 0);
 }
 
 TEST(bridge_rx_other_counted)

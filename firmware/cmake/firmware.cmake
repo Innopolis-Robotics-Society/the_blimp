@@ -51,6 +51,7 @@ add_executable(blimp_fc
     src/board/stm32f7xx_it.c
     src/drivers/dshot_stm32.cpp
     src/drivers/imu_icm42688.cpp
+    src/drivers/rng_stm32.cpp
     src/drivers/uart_stm32.cpp
     src/drivers/usb_cdc_stm32.cpp
     ${DEVICE_DIR}/Source/Templates/system_stm32f7xx.c
