@@ -8,6 +8,7 @@ RealBackend тестируется на моках (железо отключе�
 import _ctx  # noqa: F401
 import contextlib
 import io
+import struct
 import tempfile
 import threading
 import time
@@ -18,10 +19,21 @@ import cli
 import db_params
 import discover
 import linktest
+import mavframes
 import rawcmd
 import safeio
 from esptool_client import ChipInfo
 from web import backend as be
+
+
+class FakeClock:
+    """Детерминированное время (инъекция now= в бэкенд)."""
+
+    def __init__(self, t: float = 100.0):
+        self.t = t
+
+    def __call__(self) -> float:
+        return self.t
 
 
 def wait_job(job, timeout=5.0):
@@ -559,6 +571,253 @@ class TestNodeCommand(unittest.TestCase):
                         return_value=ports):
             targets = backend._targets()
         self.assertEqual([t[0] for t in targets], ["/dev/ttyACM0", "/dev/ttyACM2"])
+
+
+# ================================================================ SysID и журнал событий (D4)
+
+
+class TestSysIdBackend(unittest.TestCase):
+    """Реестр SysID и журнал событий на бэкенде (фикстура, без железа)."""
+
+    def setUp(self):
+        self.backend = be.FakeBackend(step_delay=0.0)
+
+    def test_sysid_feed_aggregates_by_sources(self):
+        b = self.backend
+        b.sysid_feed(42, "gnd")
+        b.sysid_feed(42, "bridge", data={"HEARTBEAT": {"type": 2}})
+        b.sysid_feed(7, "gnd", name="air1", data={"VFR_HUD": {"alt": 1.2}})
+        snap = b.sysid_state()
+        self.assertEqual([e["sysid"] for e in snap["sysids"]], [7, 42])
+        e7, e42 = snap["sysids"]
+        self.assertEqual(e42["sources"], ["bridge", "gnd"])  # агрегация
+        self.assertEqual(e42["status"], "alive")
+        self.assertEqual(e7["name"], "air1")
+        self.assertEqual(e7["last_data"], {"VFR_HUD": {"alt": 1.2}})
+        self.assertIsNone(e7["role"])  # роль не выдумана — аппарата нет в ролях
+
+    def test_sysid_roles_assignment_and_transfer(self):
+        b = self.backend
+        b.sysid_feed(7, "gnd", name="air1")
+        b.sysid_feed(43, "gnd", name="air2")
+        b.fleet_role("air1", "ACTIVE")  # механизм карты (D2), без дублей
+        roles = {e["sysid"]: e["role"] for e in b.sysid_state()["sysids"]}
+        self.assertEqual(roles, {7: "ACTIVE", 43: None})
+        b.fleet_role("air2", "ACTIVE")  # передача роли
+        roles = {e["sysid"]: e["role"] for e in b.sysid_state()["sysids"]}
+        self.assertEqual(roles, {7: "STANDBY", 43: "ACTIVE"})
+        b.fleet_role("air2", None)  # сброс
+        roles = {e["sysid"]: e["role"] for e in b.sysid_state()["sysids"]}
+        self.assertEqual(roles, {7: "STANDBY", 43: None})
+
+    def test_sysid_bind_and_unbind(self):
+        b = self.backend
+        b.sysid_feed(42, "gnd")
+        b.sysid_bind(42, "air1")
+        entry = {e["sysid"]: e for e in b.sysid_state()["sysids"]}[42]
+        self.assertEqual(entry["name"], "air1")
+        b.sysid_bind(42, None)
+        entry = {e["sysid"]: e for e in b.sysid_state()["sysids"]}[42]
+        self.assertIsNone(entry["name"])
+        # привязка неизвестного SysID заводит запись (явное действие оператора)
+        b.sysid_bind(9, "probe")
+        entry = {e["sysid"]: e for e in b.sysid_state()["sysids"]}[9]
+        self.assertEqual(entry["name"], "probe")
+        self.assertEqual(entry["status"], "no_data")  # данных ещё нет
+
+    def test_sysid_feed_and_bind_bad(self):
+        for args in [("x", "gnd"), (300, "gnd"), (0, "gnd"), (True, "gnd"),
+                     (1, ""), (1, None)]:
+            with self.assertRaises(be.BackendError, msg=args):
+                self.backend.sysid_feed(*args)
+        with self.assertRaises(be.BackendError):
+            self.backend.sysid_feed(1, "gnd", data={"HEARTBEAT": 1})
+        with self.assertRaises(be.BackendError):
+            self.backend.sysid_bind(300, "air1")
+        with self.assertRaises(be.BackendError):
+            self.backend.sysid_bind(1, 42)
+
+    def test_monitor_sights_two_sysids(self):
+        """Адаптер монитора: поток фикстуры содержит SysID 42 и 7."""
+        b = self.backend
+        b.monitor_start("gnd")
+        try:
+            deadline = time.monotonic() + 3.0
+            snap = {"sysids": []}
+            while time.monotonic() < deadline:
+                snap = b.sysid_state()
+                if len(snap["sysids"]) >= 2:
+                    break
+                time.sleep(0.05)
+            by_id = {e["sysid"]: e for e in snap["sysids"]}
+            self.assertIn(42, by_id, "SysID 42 (свой борт)")
+            self.assertIn(7, by_id, "SysID 7 (сосед в эфире)")
+            for entry in by_id.values():
+                self.assertEqual(entry["sources"], ["gnd"])
+                self.assertEqual(entry["status"], "alive")
+            self.assertIn("LOCAL_POSITION_NED", by_id[42]["last_data"])
+            self.assertIn("VFR_HUD", by_id[7]["last_data"])
+        finally:
+            b.monitor_stop()
+
+
+class TestEventsBackend(unittest.TestCase):
+    """Журнал событий: команды оператора, роли/передача, потеря связи."""
+
+    def test_events_from_operator_commands(self):
+        b = be.FakeBackend(step_delay=0.0)
+        b.node_command("gnd", "info")
+        b.run_command(["doctor"])
+        b.fleet_configure({"track_limit": 40})
+        b.monitor_start("gnd")
+        b.monitor_stop()
+        wait_job(b.start_flash("air1", {}))
+        snap = b.events_state()
+        self.assertEqual([e["seq"] for e in snap["events"]],
+                         sorted(e["seq"] for e in snap["events"]))  # порядок
+        by_kind = {}
+        for e in snap["events"]:
+            by_kind.setdefault(e["kind"], []).append(e["message"])
+        self.assertIn("команда узлу gnd: info", by_kind["command"])
+        self.assertIn("консоль: doctor", by_kind["command"])
+        self.assertIn("конфигурация карты: track_limit", by_kind["command"])
+        self.assertIn("монитор: старт (gnd)", by_kind["command"])
+        self.assertIn("монитор: остановлен (gnd)", by_kind["command"])
+        self.assertIn("работа запущена: flash (air1)", by_kind["command"])
+
+    def test_events_role_assignment_and_transfer(self):
+        b = be.FakeBackend(step_delay=0.0)
+        b.fleet_role("air1", "ACTIVE")
+        b.fleet_role("air2", "ACTIVE")  # передача роли
+        roles = [e["message"] for e in b.events_state()["events"]
+                 if e["kind"] == "role"]
+        self.assertEqual(roles, [
+            "роль air1: нет данных → ACTIVE",
+            "роль air1: ACTIVE → STANDBY",   # передача: старый ACTIVE ушёл
+            "роль air2: нет данных → ACTIVE"])
+        # аппарат без данных заведён действием оператора — не «получен статус»
+        statuses = [e["message"] for e in b.events_state()["events"]
+                    if e["kind"] == "status"]
+        self.assertIn("заведён на карте: air1 (нет данных)", statuses)
+
+    def test_events_link_loss_and_restore(self):
+        clock = FakeClock()
+        b = be.FakeBackend(step_delay=0.0, now=clock)
+        b.fleet_report("probe", 1.0, 2.0, -0.5)
+        snap = b.events_state()
+        self.assertEqual([e["kind"] for e in snap["events"]], ["status"])
+        self.assertIn("получен статус: probe — alive", snap["events"][0]["message"])
+        clock.t += 6.0  # старше stale_after=5 — потеря связи
+        snap = b.events_state(snap["after"])
+        self.assertEqual([e["kind"] for e in snap["events"]], ["link"])
+        self.assertIn("потеря связи: probe", snap["events"][0]["message"])
+        b.fleet_report("probe", 1.0, 2.0, -0.5)  # восстановление
+        snap = b.events_state(snap["after"])
+        self.assertEqual([e["kind"] for e in snap["events"]], ["link"])
+        self.assertIn("восстановление связи: probe", snap["events"][0]["message"])
+
+    def test_events_status_from_new_sysid(self):
+        b = be.FakeBackend(step_delay=0.0)
+        b.sysid_feed(42, "bridge")
+        b.sysid_feed(42, "bridge")  # повторно — не событие
+        snap = b.events_state()
+        self.assertEqual(len(snap["events"]), 1)
+        self.assertEqual(snap["events"][0]["kind"], "status")
+        self.assertIn("новый SysID 42 (источник: bridge)",
+                      snap["events"][0]["message"])
+        self.assertEqual(snap["events"][0]["target"], "SysID 42")
+
+    def test_events_limit_on_backend(self):
+        b = be.FakeBackend(step_delay=0.0, event_limit=3)
+        for i in range(5):
+            b.run_command(["doctor"])
+        snap = b.events_state()
+        self.assertEqual([e["seq"] for e in snap["events"]], [3, 4, 5])
+        self.assertEqual(snap["dropped"], 2)
+        self.assertEqual(snap["limit"], 3)
+
+    def test_events_incremental_after(self):
+        b = be.FakeBackend(step_delay=0.0)
+        b.run_command(["doctor"])
+        cursor = b.events_state()["after"]
+        b.run_command(["discover", "gnd"])
+        snap = b.events_state(cursor)
+        self.assertEqual([e["message"] for e in snap["events"]],
+                         ["консоль: discover gnd"])
+        self.assertFalse(snap["reset"])
+        self.assertEqual(b.events_state(snap["after"])["events"], [])
+
+    def test_events_stale_cursor_resyncs(self):
+        """Регресс MAJOR-1: устаревший курсор (чужой запуск сервера) -> reset
+        и журнал с начала ОДНИМ ответом — без повторных запросов/петель."""
+        b = be.FakeBackend(step_delay=0.0)
+        b.run_command(["doctor"])
+        b.run_command(["discover", "gnd"])
+        snap = b.events_state(999)  # seq после рестарта меньше старого курсора
+        self.assertTrue(snap["reset"])
+        self.assertEqual([e["message"] for e in snap["events"]],
+                         ["консоль: doctor", "консоль: discover gnd"])
+        self.assertEqual(snap["after"], 2)  # новый курсор уже в ответе
+        snap = b.events_state(snap["after"])  # дальше — штатное чтение
+        self.assertFalse(snap["reset"])
+        self.assertEqual(snap["events"], [])
+
+    def test_events_bad_cursor_rejected(self):
+        b = be.FakeBackend(step_delay=0.0)
+        for bad in (-1, 2.5, "0", True):
+            with self.assertRaises(be.BackendError, msg=bad):
+                b.events_state(bad)
+
+
+class TestRealBackendSysidAdapter(unittest.TestCase):
+    """Адаптер монитора -> реестр SysID на моках (железо отключено)."""
+
+    def test_monitor_sights_all_sysids_in_stream(self):
+        backend = be.RealBackend()
+        # два борта в одном потоке: SysID 1 и 2 (мультиапаратность, §3.6)
+        chunk = b"".join([
+            mavframes.build_frame_v2(
+                0, struct.pack("<IBBBBB", 0, 1, 3, 0, 4, 3), sysid=1),
+            mavframes.build_frame_v2(
+                32, struct.pack("<Iffffff", 1000, 1.0, 2.0, -0.5,
+                                0.0, 0.0, 0.0), sysid=2),
+        ])
+        ser = FakeSer([chunk])
+        with mock.patch("web.backend.safeio.open_checked", return_value=ser):
+            backend.monitor_start("/dev/ttyACM0")
+            try:
+                deadline = time.monotonic() + 3.0
+                sysids = []
+                while time.monotonic() < deadline:
+                    sysids = backend.sysid_state()["sysids"]
+                    if len(sysids) >= 2:
+                        break
+                    time.sleep(0.02)
+            finally:
+                backend.monitor_stop()
+        self.assertEqual([e["sysid"] for e in sysids], [1, 2])
+        for entry in sysids:
+            self.assertEqual(entry["sources"], ["/dev/ttyACM0"])
+            self.assertEqual(entry["status"], "alive")
+        self.assertIn("HEARTBEAT", sysids[0]["last_data"])
+        self.assertIn("LOCAL_POSITION_NED", sysids[1]["last_data"])
+
+    def test_probe_frames_not_sighted(self):
+        # probe-кадры link-test — не телеметрия (как в MonitorStats)
+        backend = be.RealBackend()
+        ser = FakeSer([mavframes.build_probe_frame(seq=1, ms=1000)])
+        with mock.patch("web.backend.safeio.open_checked", return_value=ser):
+            backend.monitor_start("/dev/ttyACM0")
+            try:
+                deadline = time.monotonic() + 3.0
+                while time.monotonic() < deadline:
+                    if backend.monitor_state()["bytes_total"] > 0:
+                        break
+                    time.sleep(0.02)
+                time.sleep(0.1)
+            finally:
+                backend.monitor_stop()
+        self.assertEqual(backend.sysid_state()["sysids"], [])
 
 
 # ================================================================ CLI: web

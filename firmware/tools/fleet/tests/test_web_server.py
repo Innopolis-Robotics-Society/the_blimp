@@ -443,5 +443,174 @@ class TestFleetApi(unittest.TestCase):
             self.assertFalse(data["ok"])
 
 
+# ================================================================ SysID и журнал событий (D4)
+
+
+class TestSysIdEventsApi(unittest.TestCase):
+    """«Весь флот одним экраном»: SysID (роль/статус/данные) + журнал событий."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.backend = be.FakeBackend(step_delay=0.0)
+        cls.server = web_server.make_server("127.0.0.1", 0, cls.backend)
+        cls.base = f"http://127.0.0.1:{cls.server.server_address[1]}"
+        cls.thread = threading.Thread(target=cls.server.serve_forever,
+                                      daemon=True)
+        cls.thread.start()
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.server.shutdown()
+        cls.server.server_close()
+
+    def test_screen_markers(self):
+        code, data, raw = request(self.base + "/")
+        self.assertEqual(code, 200)
+        self.assertIsNone(data)  # не JSON
+        page = raw.decode()
+        for marker in ("SysID сети", "sysid-table", "Журнал событий",
+                       "events-table", "ACTIVE", "STANDBY"):
+            self.assertIn(marker, page)
+
+    def test_screen_two_sysids_with_roles(self):
+        """Критерий: экран данными >=2 SysID: роль/статус/последние данные."""
+        for body in [{"sysid": 1, "source": "bridge", "name": "air1",
+                      "data": {"HEARTBEAT": {"type": 2}}},
+                     {"sysid": 2, "source": "bridge", "name": "air2",
+                      "data": {"VFR_HUD": {"alt": 1.2}}}]:
+            code, data, _ = request(self.base + "/api/sysids/feed", body)
+            self.assertEqual(code, 200, data)
+        # роли — существующим механизмом карты (D2, /api/fleet/role)
+        for target, role in [("air1", "ACTIVE"), ("air2", "STANDBY")]:
+            code, data, _ = request(self.base + "/api/fleet/role",
+                                    {"target": target, "role": role})
+            self.assertEqual(code, 200, data)
+        code, screen, _ = request(self.base + "/api/sysids")
+        self.assertEqual(code, 200)
+        self.assertTrue(screen["ok"])
+        self.assertGreaterEqual(len(screen["sysids"]), 2, ">=2 SysID на экране")
+        by_id = {e["sysid"]: e for e in screen["sysids"]}
+        self.assertEqual(by_id[1]["name"], "air1")
+        self.assertEqual(by_id[1]["role"], "ACTIVE")
+        self.assertEqual(by_id[2]["role"], "STANDBY")
+        for entry in (by_id[1], by_id[2]):
+            self.assertEqual(entry["status"], "alive")
+            self.assertEqual(entry["sources"], ["bridge"])
+        self.assertEqual(by_id[1]["last_data"], {"HEARTBEAT": {"type": 2}})
+        self.assertEqual(by_id[2]["last_data"], {"VFR_HUD": {"alt": 1.2}})
+
+    def test_sysid_aggregation_across_sources(self):
+        request(self.base + "/api/sysids/feed",
+                {"sysid": 5, "source": "monitor:gnd"})
+        request(self.base + "/api/sysids/feed",
+                {"sysid": 5, "source": "bridge", "data": {"ATTITUDE": {"yaw": 1}}})
+        _c, screen, _ = request(self.base + "/api/sysids")
+        entries = [e for e in screen["sysids"] if e["sysid"] == 5]
+        self.assertEqual(len(entries), 1)  # одна запись на SysID
+        self.assertEqual(entries[0]["sources"], ["bridge", "monitor:gnd"])
+        self.assertEqual(entries[0]["msgs"], {"ATTITUDE": 1})
+
+    def test_sysid_bind_flow(self):
+        code, data, _ = request(self.base + "/api/sysids/bind",
+                                {"sysid": 9, "name": "probe"})
+        self.assertEqual(code, 200, data)
+        by_id = {e["sysid"]: e for e in data["sysids"]}
+        self.assertEqual(by_id[9]["name"], "probe")
+        self.assertEqual(by_id[9]["status"], "no_data")  # данных ещё нет
+        _c, data, _ = request(self.base + "/api/sysids/bind",
+                              {"sysid": 9, "name": None})
+        by_id = {e["sysid"]: e for e in data["sysids"]}
+        self.assertIsNone(by_id[9]["name"])
+
+    def test_events_record_role_transfer(self):
+        for body in [{"sysid": 21, "source": "bridge", "name": "r1"},
+                     {"sysid": 22, "source": "bridge", "name": "r2"}]:
+            request(self.base + "/api/sysids/feed", body)
+        _c, before, _ = request(self.base + "/api/events?after=0")
+        cursor = before["after"]
+        request(self.base + "/api/fleet/role", {"target": "r1", "role": "ACTIVE"})
+        request(self.base + "/api/fleet/role", {"target": "r2", "role": "ACTIVE"})
+        _c, snap, _ = request(self.base + "/api/events?after=" + str(cursor))
+        roles = [e["message"] for e in snap["events"] if e["kind"] == "role"]
+        self.assertEqual(roles, [
+            "роль r1: нет данных → ACTIVE",
+            "роль r1: ACTIVE → STANDBY",   # передача роли
+            "роль r2: нет данных → ACTIVE"])
+        self.assertTrue(all(e["seq"] > cursor for e in snap["events"]))
+
+    def test_events_from_commands_incremental(self):
+        _c, before, _ = request(self.base + "/api/events?after=0")
+        cursor = before["after"]
+        code, data, _ = request(self.base + "/api/nodecmd",
+                                {"target": "gnd", "command": "info"})
+        self.assertEqual(code, 200, data)
+        _c, snap, _ = request(self.base + "/api/events?after=" + str(cursor))
+        self.assertTrue(any("команда узлу gnd: info" in e["message"]
+                            for e in snap["events"]))
+        self.assertTrue(all(e["seq"] > cursor for e in snap["events"]))
+        # всё прочитано — новых нет
+        _c, snap2, _ = request(self.base + "/api/events?after=" + str(snap["after"]))
+        self.assertEqual(snap2["events"], [])
+        self.assertGreaterEqual(snap2["limit"], 1)  # лимит длины журнала
+        self.assertEqual(snap2["dropped"], 0)
+
+    def test_events_stale_cursor_reset_flag(self):
+        """Регресс MAJOR-1: курсор чужого запуска сервера ресинхронизируется
+        ОДНИМ ответом (reset + журнал с начала + новый курсор)."""
+        code, data, _ = request(self.base + "/api/events?after=99999")
+        self.assertEqual(code, 200)
+        self.assertTrue(data["reset"])
+        self.assertTrue(data["events"])  # журнал отдан с начала — без перечитываний
+        self.assertTrue(all(e["seq"] <= data["after"] for e in data["events"]))
+        # с новым курсором — штатное чтение без reset
+        code, data2, _ = request(self.base + "/api/events?after=" +
+                                 str(data["after"]))
+        self.assertEqual(code, 200)
+        self.assertFalse(data2["reset"])
+        self.assertEqual(data2["events"], [])
+
+    def test_events_after_bad_400(self):
+        for url in ["/api/events?after=abc", "/api/events?after=-1",
+                    "/api/events?after=2.5"]:
+            code, data, _ = request(self.base + url)
+            self.assertEqual(code, 400, url)
+            self.assertFalse(data["ok"])
+            self.assertIn("after", data["error"])
+        # тот же курсор у работ — тоже JSON-400, а не 500
+        code, data, _ = request(self.base + "/api/jobs",
+                                {"kind": "flash", "target": "air1"})
+        self.assertEqual(code, 200)
+        code, data, _ = request(self.base + f"/api/jobs/{data['job']}?after=abc")
+        self.assertEqual(code, 400)
+        self.assertIn("after", data["error"])
+
+    def test_events_ui_recovery_single_pass(self):
+        """Регресс MAJOR-1 (фронтенд): восстановление курсора без рекурсии."""
+        code, _d, raw = request(self.base + "/")
+        self.assertEqual(code, 200)
+        script = raw.decode().split("<script>")[1]
+        self.assertNotIn("return loadEvents()", script)  # петли перечитываний нет
+        self.assertIn("data.reset", script)  # ресинхронизация по флагу сервера
+        self.assertIn("eventsAfter = data.after", script)
+
+    def test_sysid_feed_bad_400(self):
+        for body in [{"sysid": "x", "source": "bridge"},
+                     {"sysid": 300, "source": "bridge"},
+                     {"sysid": 1},
+                     {"sysid": 1, "source": ""},
+                     {"sysid": 1, "source": "bridge", "data": "мусор"}]:
+            code, data, _ = request(self.base + "/api/sysids/feed", body)
+            self.assertEqual(code, 400, body)
+            self.assertFalse(data["ok"])
+
+    def test_sysid_bind_bad_400(self):
+        for body in [{"sysid": 300, "name": "air1"},
+                     {"name": "air1"},
+                     {"sysid": 1, "name": 42}]:
+            code, data, _ = request(self.base + "/api/sysids/bind", body)
+            self.assertEqual(code, 400, body)
+            self.assertFalse(data["ok"])
+
+
 if __name__ == "__main__":
     unittest.main()

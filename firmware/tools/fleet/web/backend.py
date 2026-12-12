@@ -12,6 +12,11 @@ link-test/discover) выполняются в фоновых потоках ка
   FakeBackend  — тестовая фикстура: синтетические узлы/трафик (только тесты)
                  (настоящие MAVLink/CRSF-кадры через mavframes/crsf),
                  симуляция прошивки/провижининга/эфирного теста.
+
+D4 (issue #29): поверх карты флота — реестр SysID (web/sysid.py, агрегация
+наблюдений из монитора/внешнего feed по источникам) и журнал событий
+(web/eventlog.py: роли, потеря/восстановление связи, команды оператора,
+полученные статусы). Роли ACTIVE/STANDBY живут в FleetMap (не дублируются).
 """
 
 from __future__ import annotations
@@ -37,7 +42,8 @@ import provision as provision_mod
 import rawcmd
 import safeio
 from esptool_client import ChipInfo, Esptool
-from web import fleetmap
+from web import eventlog, fleetmap
+from web import sysid as sysid_mod
 
 
 class BackendError(Exception):
@@ -88,15 +94,18 @@ _JOB_COUNTER = iter(range(1, 1_000_000))
 class JobRunner:
     """Реестр работ + запуск в фоновых потоках (демоны)."""
 
-    def __init__(self) -> None:
+    def __init__(self, on_start=None) -> None:
         self._jobs: dict[str, Job] = {}
         self._lock = threading.Lock()
+        self._on_start = on_start  # колбэк (kind, target) — журнал событий
 
     def start(self, kind: str, target: str, work) -> Job:
         """work(job) -> dict | None — тело работы; исключение = status=error."""
         job = Job(kind, target)
         with self._lock:
             self._jobs[job.id] = job
+        if self._on_start is not None:
+            self._on_start(kind, target)
 
         def run() -> None:
             try:
@@ -270,6 +279,7 @@ class _MonitorHandle:
         self.thread: threading.Thread | None = None
         self.ser = None
         self.fleet_tb: int | None = None  # dedup трека карты по time_boot_ms
+        self.sysid_parser = mavframes.MavlinkParser()  # адаптер SysID (D4)
 
     def state(self) -> dict:
         out = {"running": not self.stop.is_set(),
@@ -281,9 +291,15 @@ class _MonitorHandle:
 class Backend:
     """Интерфейс бэкенда (реализуют RealBackend и FakeBackend)."""
 
-    def __init__(self) -> None:
-        self.jobs = JobRunner()
-        self.fleet = fleetmap.FleetMap()
+    def __init__(self, now=None, event_limit: int = eventlog.DEFAULT_LIMIT):
+        # now — инжектируемые часы (тесты: FakeClock); None = штатные часы:
+        # возрасты данных — monotonic, таймстампы журнала — wall-clock.
+        clock = now if now is not None else time.monotonic
+        self.jobs = JobRunner(on_start=self._job_event)
+        self.fleet = fleetmap.FleetMap(now=clock)
+        self.sysids = sysid_mod.SysIdRegistry(now=clock)
+        self.events = eventlog.EventLog(
+            limit=event_limit, now=now if now is not None else time.time)
         self._monitor: _MonitorHandle | None = None
         self._mon_lock = threading.Lock()
         self._refreshed_at: float | None = None
@@ -330,6 +346,7 @@ class Backend:
         handle.thread = threading.Thread(target=self._monitor_loop, args=(handle,),
                                          daemon=True)
         handle.thread.start()
+        self._log_event("command", f"монитор: старт ({target})", target)
 
     def monitor_stop(self) -> None:
         with self._mon_lock:
@@ -340,6 +357,8 @@ class Backend:
         if handle.thread is not None:
             handle.thread.join(timeout=3.0)
         self._monitor_close(handle)
+        self._log_event("command", f"монитор: остановлен ({handle.target})",
+                        handle.target)
 
     def monitor_state(self) -> dict:
         with self._mon_lock:
@@ -365,6 +384,7 @@ class Backend:
     def fleet_state(self) -> dict:
         """Снимок карты флота: якоря UWB, треки, статусы/роли (метры)."""
         self._fleet_feed()
+        self._flush_model_events()
         return self.fleet.snapshot()
 
     def fleet_configure(self, cfg: dict) -> None:
@@ -382,6 +402,9 @@ class Backend:
                         f"неизвестное поле {key!r} (hall | anchors | track_limit)")
         except fleetmap.FleetMapError as e:
             raise BackendError(str(e)) from e
+        if cfg:
+            self._log_event("command", f"конфигурация карты: {', '.join(sorted(cfg))}")
+        self._flush_model_events()
 
     def fleet_role(self, target: str, role) -> None:
         """Назначить роль аппарату: ACTIVE | STANDBY | null («нет данных»)."""
@@ -391,6 +414,7 @@ class Backend:
             self.fleet.set_role(target, role)
         except fleetmap.FleetMapError as e:
             raise BackendError(str(e)) from e
+        self._flush_model_events()
 
     def fleet_report(self, target: str, x, y, z=0.0) -> None:
         """Позиция аппарата извне (мост/сим-feed) — минимальный адаптер приёма."""
@@ -398,6 +422,7 @@ class Backend:
             self.fleet.report(target, x, y, z)
         except fleetmap.FleetMapError as e:
             raise BackendError(str(e)) from e
+        self._flush_model_events()
 
     def _fleet_feed(self) -> None:
         """Подкачка позиций в карту перед снимком (по умолчанию — не нужна)."""
@@ -421,6 +446,97 @@ class Backend:
         except fleetmap.FleetMapError:
             pass
 
+    # -- SysID и журнал событий (D4)
+
+    def sysid_feed(self, sysid, source, name=None, data=None) -> None:
+        """Наблюдение SysID извне (мост/сим-feed) — минимальный адаптер приёма."""
+        try:
+            self.sysids.sight(sysid, source, name=name, data=data)
+        except sysid_mod.SysIdError as e:
+            raise BackendError(str(e)) from e
+        self._flush_model_events()
+
+    def sysid_bind(self, sysid, name) -> None:
+        """Привязать SysID к аппарату карты (для ролей); null — снять."""
+        try:
+            self.sysids.bind(sysid, name)
+        except sysid_mod.SysIdError as e:
+            raise BackendError(str(e)) from e
+        self._flush_model_events()
+
+    def sysid_state(self) -> dict:
+        """Снимок реестра SysID: статус/источники/последние данные + роль из карты."""
+        self._flush_model_events()
+        snap = self.sysids.snapshot()
+        roles = self.fleet.role_map()
+        for entry in snap["sysids"]:
+            entry["role"] = roles.get(entry["name"]) if entry["name"] else None
+        return snap
+
+    def events_state(self, after: int = 0) -> dict:
+        """События журнала с seq > after (инкрементальное чтение, как у работ).
+
+        Устаревший курсор (чужой запуск сервера) -> reset=True и журнал
+        с начала одним ответом — клиент ресинхронизируется без петель.
+        """
+        self._flush_model_events()
+        try:
+            return self.events.snapshot(after)
+        except eventlog.EventLogError as e:
+            raise BackendError(str(e)) from e
+
+    def _log_event(self, kind: str, message: str,
+                   target: str | None = None) -> None:
+        """Событие в журнале флота (ошибка формата не роняет операцию)."""
+        try:
+            self.events.add(kind, message, target)
+        except eventlog.EventLogError:
+            pass
+
+    def _job_event(self, kind: str, target: str) -> None:
+        """Запуск работы оператором -> событие журнала."""
+        self._log_event("command", f"работа запущена: {kind} ({target})", target)
+
+    def _flush_model_events(self) -> None:
+        """Изменения карты/реестра -> журнал (роли, связь, полученные статусы)."""
+        for change in self.fleet.drain_changes():
+            name, old, new = change["name"], change["from"], change["to"]
+            if change["kind"] == "role":
+                self._log_event("role",
+                                f"роль {name}: {old or 'нет данных'} → {new or 'нет данных'}",
+                                name)
+            elif old is None:
+                if new == "alive":
+                    self._log_event("status", f"получен статус: {name} — alive", name)
+                else:
+                    # заведён явным действием (роль) без данных — не «получен»
+                    self._log_event("status",
+                                    f"заведён на карте: {name} (нет данных)", name)
+            elif new == "no_data":
+                self._log_event("link", f"потеря связи: {name} (нет данных)", name)
+            else:
+                self._log_event("link", f"восстановление связи: {name}", name)
+        for change in self.sysids.drain_changes():
+            self._log_event(
+                "status",
+                f"новый SysID {change['sysid']} (источник: {change['source']})",
+                f"SysID {change['sysid']}")
+
+    def _sysid_note(self, handle: _MonitorHandle, data: bytes) -> None:
+        """Адаптер телеметрии -> реестр SysID: MAVLink-кадры -> наблюдения.
+
+        Источник наблюдения — узел монитора; привязка SysID к аппарату —
+        явная (bind), принадлежность не выдумываем. Probe-кадры link-test —
+        не телеметрия.
+        """
+        for frame in handle.sysid_parser.feed(data):
+            if mavframes.match_probe(frame) is not None:
+                continue
+            tel = mavframes.decode_telemetry(frame)
+            payload = {tel["name"]: tel["values"]} if tel is not None else None
+            with contextlib.suppress(sysid_mod.SysIdError):
+                self.sysids.sight(frame.sysid, handle.target, data=payload)
+
 
 # ---------------------------------------------------------------- реальный бэкенд
 
@@ -436,8 +552,9 @@ class RealBackend(Backend):
 
     def __init__(self, esptool_binary: str | None = None,
                  release_root=None, nodes_file: str | None = None,
-                 baud: int = 57600):
-        super().__init__()
+                 baud: int = 57600, now=None,
+                 event_limit: int = eventlog.DEFAULT_LIMIT):
+        super().__init__(now=now, event_limit=event_limit)
         self._esptool = Esptool(binary=esptool_binary)
         self._release_root = release_root
         self._nodes_file = nodes_file
@@ -565,6 +682,7 @@ class RealBackend(Backend):
             raise BackendError(str(e)) from e
         if lines and lines[-1].startswith("нет ответа"):
             raise BackendError(lines[-1])
+        self._log_event("command", f"команда узлу {target}: {command}", target)
         return lines
 
     # -- операции
@@ -667,6 +785,7 @@ class RealBackend(Backend):
                 rc = cli.main(argv)
         except SystemExit as e:  # argparse ошибки аргументов
             raise BackendError(out.getvalue().strip() or f"выход: {e}") from e
+        self._log_event("command", f"консоль: {' '.join(argv)}")
         return rc, out.getvalue()
 
     # -- монитор
@@ -682,6 +801,7 @@ class RealBackend(Backend):
                 if data:
                     handle.stats.feed(data)
                     self._fleet_note(handle)
+                    self._sysid_note(handle, data)
         except Exception as e:  # noqa: BLE001 — ошибка в состоянии монитора
             handle.error = str(e)
 
@@ -726,8 +846,9 @@ class FakeBackend(Backend):
                            -1.5 - 0.3 * math.cos(t / 7.0)),
     }
 
-    def __init__(self, step_delay: float = 0.25):
-        super().__init__()
+    def __init__(self, step_delay: float = 0.25, now=None,
+                 event_limit: int = eventlog.DEFAULT_LIMIT):
+        super().__init__(now=now, event_limit=event_limit)
         self.step_delay = step_delay
         self._started = time.time()
         self._fleet_t0 = time.monotonic()
@@ -808,6 +929,7 @@ class FakeBackend(Backend):
 
     def node_command(self, target: str, command: str) -> list[str]:
         name = self._need_node(target)
+        self._log_event("command", f"команда узлу {name}: {command}", name)
         return [f"[тест] {name}: {command}", "ok"]
 
     # -- операции
@@ -897,6 +1019,11 @@ class FakeBackend(Backend):
         return self.jobs.start("link-test", f"{name_a} <-> {name_b}", work)
 
     def run_command(self, argv: list[str]) -> tuple[int, str]:
+        out = self._run_command(argv)
+        self._log_event("command", f"консоль: {' '.join(argv)}")
+        return out
+
+    def _run_command(self, argv: list[str]) -> tuple[int, str]:
         if not argv:
             raise BackendError("пустая команда")
         cmd = argv[0]
@@ -971,11 +1098,20 @@ class FakeBackend(Backend):
                                         0.02 * math.sin(t / 2), 0.01, 0.5 + t / 40,
                                         0.0, 0.0, 0.01),
                         seq=seq & 0xFF, sysid=42),
+                    # второй борт в эфире (SysID 7): агрегация по источникам (D4)
+                    mavframes.build_frame_v2(
+                        0, struct.pack("<IBBBBB", int(t * 1000) & 0xFFFFFFFF,
+                                       2, 12, 0x00, 4, 3), seq=seq & 0xFF, sysid=7),
+                    mavframes.build_frame_v2(
+                        74, struct.pack("<ffffhH", 0.5 * abs(math.sin(t / 8)),
+                                        0.4, 1.2, 0.0, 90, 30),
+                        seq=seq & 0xFF, sysid=7),
                     self._fake_crsf_link(t),
                     self._fake_crsf_rc(seq),
                 ])
                 handle.stats.feed(chunk)
                 self._fleet_note(handle)
+                self._sysid_note(handle, chunk)
                 handle.stop.wait(0.2)
         except Exception as e:  # noqa: BLE001 — ошибка в состоянии монитора
             handle.error = str(e)
