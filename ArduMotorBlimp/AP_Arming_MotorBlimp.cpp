@@ -73,7 +73,9 @@ bool AP_Arming_MotorBlimp::pre_arm_checks(bool report)
         SRV_Channel::k_motor5, SRV_Channel::k_motor6,
     };
     for (uint8_t i = 0; i < ARRAY_SIZE(motor_functions); i++) {
-        const SRV_Channel *c = SRV_Channels::get_channel_for(motor_functions[i]);
+        uint8_t channel = 0;
+        const SRV_Channel *c = SRV_Channels::find_channel(motor_functions[i], channel) ?
+            SRV_Channels::srv_channel(channel) : nullptr;
         if (c == nullptr) {
             check_failed(report, "Motor %u has no output channel", unsigned(i + 1));
             passed = false;
@@ -83,8 +85,10 @@ bool AP_Arming_MotorBlimp::pre_arm_checks(bool report)
             c->get_output_max() != 2000) {
             // Kept short to fit a STATUSTEXT; see README-HARDWARE for the fix
             // (SERVO_BLH_3DMASK on DShot outputs, SERVOn_* on PWM outputs).
-            check_failed(report, "Motor %u trim %u, need 1000/1500/2000",
-                         unsigned(i + 1), unsigned(c->get_trim()));
+            // The output number says which SERVOn_* parameters to look at.
+            check_failed(report, "Motor %u out %u trim %u, need 1000/1500/2000",
+                         unsigned(i + 1), unsigned(channel + 1),
+                         unsigned(c->get_trim()));
             passed = false;
         }
     }

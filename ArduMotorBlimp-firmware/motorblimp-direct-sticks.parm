@@ -1,0 +1,34 @@
+# Sticks straight to the motors: no roll/pitch stabilisation, nothing
+# integrated or differentiated, full thrust range, arming without a
+# gyro calibration at power-on.
+#   - up/down and forward/back sticks go directly to the motors
+#   - yaw: the stick only works through the gyro rate loop in this firmware,
+#     so P stays non-zero; with MAN_YAW_RATE 180 (3.14 rad/s) and P 0.32 a
+#     full stick is full opposite thrust on M5/M6, while a gondola swing of
+#     30 deg/s moves them by only ~5 % (about 50 us, below the ESC start)
+#   - SERIAL4_BAUD 115: the ESP32 bridge runs at 115200
+# Load, then reboot (INS_GYR_CAL and SERIAL4_BAUD are read at boot).
+ATC_ANG_RLL_P 0
+ATC_ANG_PIT_P 0
+ATC_ANG_YAW_P 0
+ATC_RAT_RLL_P 0
+ATC_RAT_RLL_I 0
+ATC_RAT_RLL_D 0
+ATC_RAT_RLL_FF 0
+ATC_RAT_PIT_P 0
+ATC_RAT_PIT_I 0
+ATC_RAT_PIT_D 0
+ATC_RAT_PIT_FF 0
+ATC_RAT_YAW_P 0.32
+ATC_RAT_YAW_I 0
+ATC_RAT_YAW_D 0
+ATC_RAT_YAW_FF 0
+ATC_RAT_YAW_MAX 180
+MAN_YAW_RATE 180
+MAN_FWD_MAX 1
+MAN_UP_MAX 1
+MIX_OUT_MAX 1
+MIX_DEADBAND 0.02
+INS_GYR_CAL 0
+ARMING_SKIPCHK 16
+SERIAL4_BAUD 115

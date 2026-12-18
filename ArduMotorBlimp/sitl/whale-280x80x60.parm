@@ -1,0 +1,49 @@
+# Simulator model of the whale-shaped envelope, to be loaded AFTER
+# motorblimp.parm:
+#   --defaults sitl/motorblimp.parm,sitl/whale-280x80x60.parm
+#
+# Measured by hand (rough, the tail is bent): 2.8 m long, 0.8 m high, 0.6 m
+# wide.  Everything below is an estimate from those three numbers, treating
+# the hull as an elongated ellipsoid.  Nothing here was identified from a
+# flight, so trust time scales and trends, not exact values.
+
+# Volume: pi/6 * L * W * H = 0.70 m^3, times about 0.8 for the tapering tail
+# and the partial fill = 0.56 m^3.  A neutrally buoyant airship has the mass of
+# the air it displaces (1.2 kg/m^3 -> 0.68 kg); moving along its axis it drags
+# roughly 10 % more with it (added mass).
+SIM_MB_MASS 0.75
+SIM_MB_LENGTH 2.8
+SIM_MB_RADIUS 0.35
+SIM_MB_BUOY 1.0
+
+# Gondola under the hull: centre of buoyancy well above the centre of gravity.
+SIM_MB_CB_Z 0.25
+
+# Drag areas (Cd * area, m^2).  Along the axis: Cd 0.15 on the 0.38 m^2
+# frontal ellipse plus the gondola.  Sideways and vertically: Cd 1.0 on about
+# 70 % of the bounding rectangle.  The simulator has one mass for all
+# directions, while sideways the hull really carries about 1.9 times and
+# vertically 1.5 times the axial inertia; the two areas are divided by those
+# factors so that sideways and vertical motion die out at a realistic rate.
+SIM_MB_CDA_X 0.07
+SIM_MB_CDA_Y 0.8
+SIM_MB_CDA_Z 0.8
+
+# Moments of inertia (kg m^2): ellipsoid m*(L^2 + W^2)/20, times about 1.6
+# for the air turned with the hull, a little less for the light tail.
+SIM_MB_MOI_X 0.06
+SIM_MB_MOI_Y 0.4
+SIM_MB_MOI_Z 0.4
+
+# Quadratic turn damping (N m per (rad/s)^2): the side drag integrated along
+# the hull, rho * Cd * height * (L/2)^4 / 4.
+SIM_MB_RDAMP_X 0.02
+SIM_MB_RDAMP_Y 0.5
+SIM_MB_RDAMP_Z 0.6
+
+# ASSUMPTIONS, not measured: 25 g of thrust per motor at full command, the
+# horizontal motors 0.24 m apart, the vertical ones on a small frame.
+SIM_MB_THR_MAX 0.25
+SIM_MB_MOT_HY 0.12
+SIM_MB_MOT_VX 0.10
+SIM_MB_MOT_VY 0.08

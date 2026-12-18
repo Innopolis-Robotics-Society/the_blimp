@@ -1,0 +1,30 @@
+# Horizontal motors on the spare pads: Motor5 -> output 7 (pad M7),
+# Motor6 -> output 8 (pad M8).  Pads M5/M6 are left unused.
+#   - both external ESCs run DShot300 in 3D mode, like the integrated ones:
+#     SERVO_BLH_MASK/3DMASK = 15 + 64 + 128 = 207, ESC type 2 (BLHeli_S)
+#   - 1000/1500/2000 on outputs 7/8 so the pre-arm trim check passes
+#     (the firmware re-trims DShot outputs in the 3D mask to 1500 anyway)
+#   - output 11 (the LED pad) shares timer TIM4 with outputs 7/8 and must
+#     stay disabled, otherwise it would change the mode of that timer
+#   - SERVO_BLH_RVMASK is not touched: tick M5/M6 in "Spin direction" if a
+#     horizontal motor turns the wrong way (bits 64/128, applied at boot)
+# Load, then reboot: output functions and the masks are read at boot.  With
+# the firmware built on 2026-10-05 the boot message
+# "Motor outputs: M1=1 M2=2 M3=3 M4=4 M5=7 M6=8" confirms the move, and
+# esc-configurator lists the external ESCs as ESC 5 and ESC 6.
+SERVO5_FUNCTION 0
+SERVO6_FUNCTION 0
+SERVO7_FUNCTION 37
+SERVO8_FUNCTION 38
+SERVO7_MIN 1000
+SERVO7_TRIM 1500
+SERVO7_MAX 2000
+SERVO7_REVERSED 0
+SERVO8_MIN 1000
+SERVO8_TRIM 1500
+SERVO8_MAX 2000
+SERVO8_REVERSED 0
+SERVO11_FUNCTION 0
+SERVO_BLH_MASK 207
+SERVO_BLH_3DMASK 207
+SERVO_DSHOT_ESC 2

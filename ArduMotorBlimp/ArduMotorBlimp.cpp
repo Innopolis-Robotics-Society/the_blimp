@@ -72,25 +72,18 @@ void ArduMotorBlimp::load_parameters()
     // boot and forces TRIM to 1000 unless the channel is in
     // SERVO_BLH_3DMASK, so the pre-arm check in AP_Arming_MotorBlimp
     // refuses to arm until every motor output is back on 1000/1500/2000.
+    // Outputs 1-8 are covered so that a motor function moved to a spare pad
+    // (M7/M8 on the MicoAir743v2) starts from the same range.
     AP_Param::set_default_by_name("SCHED_LOOP_RATE", 400);
-    AP_Param::set_default_by_name("SERVO1_MIN", 1000);
-    AP_Param::set_default_by_name("SERVO1_TRIM", 1500);
-    AP_Param::set_default_by_name("SERVO1_MAX", 2000);
-    AP_Param::set_default_by_name("SERVO2_MIN", 1000);
-    AP_Param::set_default_by_name("SERVO2_TRIM", 1500);
-    AP_Param::set_default_by_name("SERVO2_MAX", 2000);
-    AP_Param::set_default_by_name("SERVO3_MIN", 1000);
-    AP_Param::set_default_by_name("SERVO3_TRIM", 1500);
-    AP_Param::set_default_by_name("SERVO3_MAX", 2000);
-    AP_Param::set_default_by_name("SERVO4_MIN", 1000);
-    AP_Param::set_default_by_name("SERVO4_TRIM", 1500);
-    AP_Param::set_default_by_name("SERVO4_MAX", 2000);
-    AP_Param::set_default_by_name("SERVO5_MIN", 1000);
-    AP_Param::set_default_by_name("SERVO5_TRIM", 1500);
-    AP_Param::set_default_by_name("SERVO5_MAX", 2000);
-    AP_Param::set_default_by_name("SERVO6_MIN", 1000);
-    AP_Param::set_default_by_name("SERVO6_TRIM", 1500);
-    AP_Param::set_default_by_name("SERVO6_MAX", 2000);
+    for (uint8_t output = 1; output <= 8; output++) {
+        char name[17];
+        hal.util->snprintf(name, sizeof(name), "SERVO%u_MIN", unsigned(output));
+        AP_Param::set_default_by_name(name, 1000);
+        hal.util->snprintf(name, sizeof(name), "SERVO%u_TRIM", unsigned(output));
+        AP_Param::set_default_by_name(name, 1500);
+        hal.util->snprintf(name, sizeof(name), "SERVO%u_MAX", unsigned(output));
+        AP_Param::set_default_by_name(name, 2000);
+    }
 }
 
 void ArduMotorBlimp::configure_rc_input()
@@ -131,10 +124,11 @@ void ArduMotorBlimp::configure_motor_output()
         SRV_Channels::set_failsafe_limit(function, SRV_Channel::Limit::TRIM);
     }
 
-    // M5/M6 drive the external reversible ESCs with plain PWM, which would
+    // The outputs carrying Motor5/Motor6 (pads M5/M6, or M7/M8 after a
+    // SERVOn_FUNCTION move) drive the external ESCs.  On plain PWM they would
     // otherwise run at the 50 Hz SERVO_RATE.  M1-M4 are left alone: they are
-    // switched to DShot by AP_BLHeli (SERVO_BLH_MASK), and so would M5/M6 be
-    // if they were ever added to that mask.
+    // switched to DShot by AP_BLHeli (SERVO_BLH_MASK), which likewise
+    // overrides this rate for any Motor5/Motor6 output added to that mask.
     hal.rcout->set_freq(
         SRV_Channels::get_output_channel_mask(SRV_Channel::k_motor5) |
         SRV_Channels::get_output_channel_mask(SRV_Channel::k_motor6),
@@ -175,6 +169,22 @@ void ArduMotorBlimp::init_ardupilot()
     ahrs.get_quat_body_to_ned(initial_attitude);
     flight_control.reset(initial_attitude);
     motor_mixer.reset();
+
+    // Tell the GCS which output pad carries each motor: the horizontal
+    // motors may be moved to spare pads with SERVOn_FUNCTION, and the
+    // SERVO_BLH masks and trims must follow them.
+    static_assert(MotorMixer::MOTOR_COUNT == 6, "motor output report assumes six motors");
+    uint8_t outputs[MotorMixer::MOTOR_COUNT] {};
+    for (uint8_t motor = 0; motor < MotorMixer::MOTOR_COUNT; motor++) {
+        uint8_t channel = 0;
+        if (SRV_Channels::find_channel(MOTOR_FUNCTIONS[motor], channel)) {
+            outputs[motor] = channel + 1;
+        }
+    }
+    GCS_SEND_TEXT(MAV_SEVERITY_INFO,
+                  "Motor outputs: M1=%u M2=%u M3=%u M4=%u M5=%u M6=%u",
+                  unsigned(outputs[0]), unsigned(outputs[1]), unsigned(outputs[2]),
+                  unsigned(outputs[3]), unsigned(outputs[4]), unsigned(outputs[5]));
 
     GCS_SEND_TEXT(MAV_SEVERITY_INFO,
                   "MotorBlimp ready: MANUAL/HOLD/AUTO/GUIDED");

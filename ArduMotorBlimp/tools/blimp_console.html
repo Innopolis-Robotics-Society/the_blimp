@@ -1,0 +1,765 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MotorBlimp Console</title>
+<style>
+:root {
+  --bg: #f3f4f6; --panel: #ffffff; --ink: #18202b; --muted: #5f6b7a;
+  --line: #d8dde5; --track: #e6e9ee; --accent: #1d5fd6; --accent-ink: #ffffff;
+  --ok: #13773a; --warn: #a15c07; --bad: #b42318; --stop: #c81e1e;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #11141a; --panel: #1a1f28; --ink: #e7eaf0; --muted: #98a2b3;
+    --line: #2b3340; --track: #262d39; --accent: #6ea8ff; --accent-ink: #0b1220;
+    --ok: #4ade80; --warn: #fbbf24; --bad: #f97066; --stop: #ef4444;
+  }
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--ink);
+  font: 14px/1.4 system-ui, -apple-system, "Segoe UI", sans-serif; }
+button, input, select { font: inherit; color: inherit; }
+button { border: 1px solid var(--line); background: var(--panel); border-radius: 6px;
+  padding: 6px 12px; cursor: pointer; }
+button:hover { border-color: var(--accent); }
+button:disabled { opacity: .45; cursor: default; }
+button.primary { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); }
+button.stop { background: var(--stop); color: #fff; border-color: var(--stop); font-weight: 700; }
+button.on { outline: 2px solid var(--stop); }
+input[type=text], input[type=number], input:not([type]), select {
+  border: 1px solid var(--line); background: var(--panel); border-radius: 6px; padding: 5px 8px; }
+header { position: sticky; top: 0; z-index: 5; background: var(--panel);
+  border-bottom: 1px solid var(--line); padding: 10px 16px;
+  display: flex; flex-wrap: wrap; gap: 10px 18px; align-items: center; }
+header .group { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.brand { font-weight: 700; letter-spacing: .02em; }
+.pill { display: inline-block; padding: 3px 10px; border-radius: 999px;
+  border: 1px solid var(--line); font-weight: 600; white-space: nowrap; }
+.pill.ok { color: var(--ok); border-color: var(--ok); }
+.pill.warn { color: var(--warn); border-color: var(--warn); }
+.pill.bad { color: #fff; background: var(--stop); border-color: var(--stop); }
+main { display: grid; grid-template-columns: minmax(0, 1fr) 380px; gap: 16px;
+  padding: 16px; align-items: start; }
+@media (max-width: 1000px) { main { grid-template-columns: 1fr; } }
+nav.tabs { display: flex; gap: 4px; margin-bottom: 12px; flex-wrap: wrap; }
+nav.tabs button { border-radius: 6px 6px 0 0; border-bottom-color: transparent; }
+nav.tabs button.active { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); }
+.tab { display: none; }
+.tab.active { display: block; }
+.cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 12px; }
+.card { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 12px 14px; }
+.card h2 { margin: 0 0 8px; font-size: 14px; }
+.card p { margin: 6px 0; color: var(--muted); }
+.row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin: 6px 0; }
+.bar { display: grid; grid-template-columns: 150px 1fr 48px; gap: 8px; align-items: center; margin: 4px 0; }
+.bar .track { position: relative; height: 10px; background: var(--track); border-radius: 5px; overflow: hidden; }
+.bar .track::after { content: ""; position: absolute; left: 50%; top: 0; bottom: 0; width: 1px; background: var(--muted); }
+.bar .fill { position: absolute; top: 0; bottom: 0; background: var(--accent); }
+.bar .num { text-align: right; font-variant-numeric: tabular-nums; }
+.big { font-size: 22px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.kv { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
+.kv small { display: block; color: var(--muted); }
+.check { display: grid; grid-template-columns: 18px 150px 60px 1fr; gap: 6px; padding: 2px 0; }
+.check.bad { color: var(--bad); }
+.check.good span:first-child { color: var(--ok); }
+.stick { display: grid; grid-template-columns: 210px 1fr 48px 62px; gap: 8px; align-items: center; margin: 8px 0; }
+.stick input[type=range] { width: 100%; }
+.note { color: var(--muted); font-size: 13px; }
+.warnbox { color: var(--warn); }
+aside.log { background: var(--panel); border: 1px solid var(--line); border-radius: 8px;
+  position: sticky; top: 76px; display: flex; flex-direction: column; height: calc(100vh - 100px); }
+aside.log .head { display: flex; justify-content: space-between; align-items: center;
+  padding: 8px 12px; border-bottom: 1px solid var(--line); font-weight: 600; }
+#log { overflow-y: auto; padding: 6px 12px; flex: 1; font: 12px/1.45 ui-monospace, Menlo, monospace; }
+#log div { white-space: pre-wrap; word-break: break-word; }
+#log .t { color: var(--muted); }
+#log .gui { color: var(--accent); }
+#log .s-bad { color: var(--bad); }
+#log .s-warn { color: var(--warn); }
+table { width: 100%; border-collapse: collapse; }
+td, th { padding: 3px 6px; border-bottom: 1px solid var(--line); text-align: left; }
+td.pn { font-family: ui-monospace, Menlo, monospace; font-size: 13px; }
+td input { width: 130px; }
+tr.dirty input { border-color: var(--warn); }
+tr.saved input { border-color: var(--ok); }
+tr.failed input { border-color: var(--bad); }
+td.res { color: var(--muted); font-size: 12px; }
+.tablewrap { max-height: calc(100vh - 290px); overflow: auto; background: var(--panel);
+  border: 1px solid var(--line); border-radius: 8px; }
+dialog { border: 1px solid var(--line); border-radius: 10px; background: var(--panel);
+  color: var(--ink); width: min(720px, 92vw); padding: 16px; }
+dialog::backdrop { background: rgba(0, 0, 0, .45); }
+dialog .list { max-height: 50vh; overflow: auto; margin: 10px 0; }
+#toast { position: fixed; left: 50%; bottom: 20px; transform: translateX(-50%);
+  background: var(--stop); color: #fff; padding: 8px 14px; border-radius: 6px; display: none; z-index: 20; }
+#offline { display: none; background: var(--stop); color: #fff; text-align: center; padding: 6px; }
+</style>
+</head>
+<body>
+<div id="offline">The console is not responding: has blimp_console.py been stopped?</div>
+<header>
+  <span class="brand">MotorBlimp</span>
+  <div class="group">
+    <select id="port" title="Port or address"></select>
+    <input id="endpoint" type="text" size="24" placeholder="udpout:172.20.10.5:14550" hidden>
+    <button id="connect" class="primary">Connect</button>
+    <button id="free" title="Close the port so that esc-configurator can open it">Release port</button>
+    <span id="link" class="pill">…</span>
+  </div>
+  <div class="group">
+    <span id="armed" class="pill">—</span>
+    <select id="mode" title="Mode">
+      <option value="0">MANUAL</option><option value="4">HOLD</option>
+      <option value="15">GUIDED</option><option value="10">AUTO</option>
+    </select>
+    <span id="batt" class="pill">— V</span>
+  </div>
+  <div class="group">
+    <button id="arm" class="primary">Arm</button>
+    <label class="note"><input type="checkbox" id="force"> skip checks</label>
+    <button id="disarm">Disarm</button>
+    <button id="estop" class="stop" title="Motor emergency stop (channel 6)">STOP</button>
+  </div>
+</header>
+
+<main>
+<section>
+  <nav class="tabs">
+    <button data-tab="overview" class="active">Overview</button>
+    <button data-tab="motors">Motors</button>
+    <button data-tab="params">Parameters</button>
+    <button data-tab="cal">Calibration</button>
+  </nav>
+
+  <div class="tab active" id="tab-overview">
+    <div class="cards">
+      <div class="card">
+        <h2>Transmitter (as the flight controller sees it)</h2>
+        <div id="rcinfo" class="note"></div>
+        <div id="rcbars"></div>
+      </div>
+      <div class="card">
+        <h2>Motor outputs</h2>
+        <div id="outbars"></div>
+        <p>1500 is stop. This is what the flight controller commands; whether it reaches the ESC over the wire cannot be seen from here.</p>
+      </div>
+      <div class="card">
+        <h2>Attitude</h2>
+        <div class="kv">
+          <div><small>Roll</small><span class="big" id="roll">—</span></div>
+          <div><small>Pitch</small><span class="big" id="pitch">—</span></div>
+          <div><small>Heading</small><span class="big" id="yaw">—</span></div>
+        </div>
+      </div>
+      <div class="card">
+        <h2>Readiness</h2>
+        <div id="checks" class="note">Waiting for parameters…</div>
+      </div>
+    </div>
+  </div>
+
+  <div class="tab" id="tab-motors">
+    <div class="cards">
+      <div class="card" style="grid-column: 1 / -1">
+        <h2>Virtual transmitter</h2>
+        <div class="row">
+          <button id="vtx">Turn on</button>
+          <label class="note"><input type="checkbox" id="spring" checked> sticks spring back to centre</label>
+          <span id="vtxnote" class="note"></span>
+        </div>
+        <p>While it is on, the real transmitter's sticks have no effect. Propellers off. Space disarms and centres the sticks.</p>
+        <div class="stick"><label>Forward / back · RC3 → M5, M6</label><input type="range" min="1000" max="2000" step="5" value="1500" data-ch="2"><output>1500</output><button data-center>centre</button></div>
+        <div class="stick"><label>Up / down · RC2 → M1–M4</label><input type="range" min="1000" max="2000" step="5" value="1500" data-ch="1"><output>1500</output><button data-center>centre</button></div>
+        <div class="stick"><label>Yaw · RC4</label><input type="range" min="1000" max="2000" step="5" value="1500" data-ch="3"><output>1500</output><button data-center>centre</button></div>
+        <div class="stick"><label>Roll · RC1</label><input type="range" min="1000" max="2000" step="5" value="1500" data-ch="0"><output>1500</output><button data-center>centre</button></div>
+      </div>
+      <div class="card">
+        <h2>Motor outputs</h2>
+        <div id="outbars2"></div>
+      </div>
+      <div class="card">
+        <h2>Spin direction</h2>
+        <div class="row" id="dirs"></div>
+        <p>DShot outputs (those in <code>SERVO_BLH_MASK</code>) are reversed through the <code>SERVO_BLH_RVMASK</code> mask and take effect after a reboot. PWM outputs use <code>SERVOn_REVERSED</code> and take effect at once. Each box names the output pad that carries the motor.</p>
+      </div>
+      <div class="card">
+        <h2>Thrust limits</h2>
+        <div id="limits"></div>
+        <p>Fraction of full thrust, 0…1. Press Enter to write.</p>
+      </div>
+    </div>
+  </div>
+
+  <div class="tab" id="tab-params">
+    <div class="row">
+      <input id="filter" type="text" size="22" placeholder="Search: SERVO5, MIX_, ATC…">
+      <button id="refresh">Re-read</button>
+      <button id="export">Save to file</button>
+      <select id="preset"><option value="">Load a set…</option></select>
+      <button id="pickfile">Own .parm file…</button><input type="file" id="file" accept=".parm,.param,.txt" hidden>
+      <span id="pcount" class="note"></span>
+    </div>
+    <div class="tablewrap">
+      <table><thead><tr><th>Parameter</th><th>Value</th><th></th></tr></thead><tbody id="ptable"></tbody></table>
+    </div>
+    <p class="note">Change a value and press Enter. Esc restores it.</p>
+  </div>
+
+  <div class="tab" id="tab-cal">
+    <div class="cards">
+      <div class="card">
+        <h2>Accelerometer, 6 positions</h2>
+        <div class="row"><button id="accelcal" class="primary">Start</button></div>
+        <div id="accelbox" class="note">The board has to be placed on each of its six sides in turn.</div>
+      </div>
+      <div class="card">
+        <h2>Quick calibrations</h2>
+        <div class="row">
+          <button data-cmd="gyrocal">Gyro</button>
+          <button data-cmd="level">Level</button>
+          <button data-cmd="accelcal_simple">Accelerometer, simple</button>
+          <button data-cmd="barocal">Barometer</button>
+        </div>
+        <p>Keep the board level and still. The result appears in the messages on the right.</p>
+      </div>
+      <div class="card">
+        <h2>Compass</h2>
+        <div class="row">
+          <button data-cmd="magcal_start">Start</button>
+          <button data-cmd="magcal_accept">Accept</button>
+          <button data-cmd="magcal_cancel">Cancel</button>
+        </div>
+        <div id="magbox" class="note">Rotate the vehicle around all axes until it reaches 100%.</div>
+      </div>
+      <div class="card">
+        <h2>Flight controller</h2>
+        <div class="row"><button id="reboot">Reboot</button></div>
+        <p>The console reconnects by itself after the reboot.</p>
+      </div>
+    </div>
+  </div>
+</section>
+
+<aside class="log">
+  <div class="head"><span>Messages</span><button id="clearlog">Clear</button></div>
+  <div id="log"></div>
+</aside>
+</main>
+
+<dialog id="diff">
+  <h2 id="difftitle" style="margin:0 0 6px"></h2>
+  <div id="diffsummary" class="note"></div>
+  <div class="list"><table><thead><tr><th></th><th>Parameter</th><th>Now</th><th>New</th></tr></thead><tbody id="diffrows"></tbody></table></div>
+  <div class="row" style="justify-content:flex-end">
+    <button id="diffcancel">Cancel</button>
+    <button id="diffapply" class="primary">Write</button>
+  </div>
+</dialog>
+<div id="toast"></div>
+
+<script>
+"use strict";
+const $ = id => document.getElementById(id);
+const RC_LABELS = ["1 · roll", "2 · up/down", "3 · forward/back", "4 · yaw",
+                   "5 · ARM", "6 · STOP", "7", "8"];
+const OUT_LABELS = ["M1 · vertical", "M2 · vertical", "M3 · vertical",
+                    "M4 · vertical", "M5 · left", "M6 · right"];
+const LIMITS = [["MAN_FWD_MAX", "Forward/back stick"], ["MAN_UP_MAX", "Up/down stick"],
+                ["MIX_OUT_MAX", "Cap on any motor"], ["MIX_DEADBAND", "Deadband"]];
+const INT_TYPES = new Set([1, 2, 3, 4, 5, 6, 7, 8]);
+
+let state = null, since = 0, params = [], paramsRev = -1, paramsBusy = false;
+let toastTimer = 0, portsLoaded = false;
+const TAB_ID = Math.random().toString(36).slice(2);
+
+async function get(path) {
+  const response = await fetch(path);
+  return response.json();
+}
+async function post(path, body) {
+  const response = await fetch(path, {
+    method: "POST",
+    headers: {"Content-Type": "application/json", "X-Blimp-Console": "1"},
+    body: JSON.stringify(body || {}),
+  });
+  return response.json();
+}
+function toast(text) {
+  const box = $("toast");
+  box.textContent = text;
+  box.style.display = "block";
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => { box.style.display = "none"; }, 3500);
+}
+async function command(cmd, extra) {
+  const result = await post("/api/command", Object.assign({cmd}, extra || {}));
+  if (!result.ok) toast(result.error || "failed");
+  return result;
+}
+function show(value, type) {
+  if (value === null || value === undefined) return "";
+  if (INT_TYPES.has(type)) return String(Math.round(value));
+  return String(parseFloat(value.toPrecision(7)));
+}
+function escapeHtml(text) {
+  return text.replace(/[&<>"]/g, c => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;"}[c]));
+}
+
+/* ---------------------------------------------------------------- bars */
+function makeBars(container, labels) {
+  return labels.map(label => {
+    const row = document.createElement("div");
+    row.className = "bar";
+    row.innerHTML = `<span>${label}</span><div class="track"><div class="fill"></div></div><span class="num">—</span>`;
+    container.appendChild(row);
+    return {label: row.querySelector("span"), fill: row.querySelector(".fill"),
+            num: row.querySelector(".num")};
+  });
+}
+function setBar(bar, value) {
+  if (!value) {
+    bar.fill.style.width = "0";
+    bar.num.textContent = "—";
+    return;
+  }
+  const percent = Math.max(0, Math.min(100, (value - 900) / 12));
+  bar.fill.style.left = Math.min(percent, 50) + "%";
+  bar.fill.style.width = Math.abs(percent - 50) + "%";
+  bar.num.textContent = value;
+}
+const rcBars = makeBars($("rcbars"), RC_LABELS);
+const outBars = makeBars($("outbars"), OUT_LABELS);
+const outBars2 = makeBars($("outbars2"), OUT_LABELS);
+
+/* ---------------------------------------------------------------- tabs */
+document.querySelectorAll("nav.tabs button").forEach(button => {
+  button.addEventListener("click", () => {
+    document.querySelectorAll("nav.tabs button").forEach(b => b.classList.toggle("active", b === button));
+    document.querySelectorAll(".tab").forEach(t => t.classList.toggle("active", t.id === "tab-" + button.dataset.tab));
+    if (button.dataset.tab === "params") loadParams(true);
+  });
+});
+
+/* ---------------------------------------------------------- connection */
+async function loadPorts() {
+  const info = await get("/api/ports");
+  const select = $("port");
+  const current = state ? state.endpoint : "";
+  const options = info.ports.slice();
+  if (current && !options.includes(current)) options.unshift(current);
+  select.innerHTML = options.map(p => `<option>${escapeHtml(p)}</option>`).join("") +
+    `<option value="">Other address…</option>`;
+  select.value = options.includes(current) ? current : (options[0] || "");
+  $("endpoint").hidden = select.value !== "";
+  const preset = $("preset");
+  preset.innerHTML = `<option value="">Load a set…</option>` +
+    info.presets.map(p => `<option>${escapeHtml(p)}</option>`).join("");
+}
+$("port").addEventListener("change", () => { $("endpoint").hidden = $("port").value !== ""; });
+$("port").addEventListener("mousedown", () => { if (!state || !state.open) loadPorts(); });
+$("connect").addEventListener("click", async () => {
+  const endpoint = $("port").value || $("endpoint").value.trim();
+  if (!endpoint) return toast("Choose a port or type an address");
+  await post("/api/connect", {endpoint});
+});
+$("free").addEventListener("click", () => post("/api/disconnect"));
+
+/* --------------------------------------------------------------- header */
+$("arm").addEventListener("click", () => command("arm", {force: $("force").checked}));
+$("disarm").addEventListener("click", () => command("disarm"));
+$("estop").addEventListener("click", () => command("estop", {on: !(state && state.vtx.estop)}));
+$("mode").addEventListener("change", () => command("mode", {mode: Number($("mode").value)}));
+
+/* A second click within three seconds confirms a risky action. */
+function twoStep(button, action) {
+  const label = button.textContent;
+  let timer = 0;
+  button.addEventListener("click", () => {
+    if (timer) {
+      clearTimeout(timer);
+      timer = 0;
+      button.textContent = label;
+      action();
+      return;
+    }
+    button.textContent = "Sure? Click again";
+    timer = setTimeout(() => { timer = 0; button.textContent = label; }, 3000);
+  });
+}
+twoStep($("reboot"), () => command("reboot"));
+
+/* --------------------------------------------------------------- sticks */
+const sliders = Array.from(document.querySelectorAll(".stick input"));
+let heldSlider = null;
+function centre(slider) {
+  slider.value = 1500;
+  slider.nextElementSibling.textContent = "1500";
+}
+sliders.forEach(slider => {
+  slider.addEventListener("input", () => { slider.nextElementSibling.textContent = slider.value; });
+  slider.addEventListener("pointerdown", () => { heldSlider = slider; });
+  slider.parentElement.querySelector("[data-center]").addEventListener("click", () => centre(slider));
+});
+window.addEventListener("pointerup", () => {
+  if (heldSlider && $("spring").checked) centre(heldSlider);
+  heldSlider = null;
+});
+function stickValues() {
+  const values = [1500, 1500, 1500, 1500];
+  sliders.forEach(slider => { values[Number(slider.dataset.ch)] = Number(slider.value); });
+  return values;
+}
+setInterval(() => {
+  if (state && state.vtx.enabled && state.vtx.owner === TAB_ID) {
+    post("/api/sticks", {ch: stickValues(), owner: TAB_ID}).catch(() => {});
+  }
+}, 100);
+$("vtx").addEventListener("click", async () => {
+  sliders.forEach(centre);
+  await command("vtx", {enabled: !(state && state.vtx.enabled), owner: TAB_ID});
+});
+window.addEventListener("keydown", event => {
+  if (event.code !== "Space") return;
+  const tag = document.activeElement ? document.activeElement.tagName : "";
+  if (tag === "INPUT" || tag === "SELECT" || tag === "TEXTAREA") {
+    if (document.activeElement.type !== "range") return;
+  }
+  event.preventDefault();
+  sliders.forEach(centre);
+  command("disarm");
+});
+
+/* ----------------------------------------------- directions and limits */
+const dirBoxes = [];
+const dirLabels = [];
+let lastWatch = {};
+let lastOutputs = {};
+/* Which output carries a motor and whether that output is DShot (reversed
+   through SERVO_BLH_RVMASK) or PWM (SERVOn_REVERSED). */
+function directionTarget(motor) {
+  const output = lastOutputs[motor];
+  if (!output) return null;
+  const dshot = Boolean(Math.round(lastWatch.SERVO_BLH_MASK || 0) & (1 << (output - 1)));
+  return {output, dshot};
+}
+for (let motor = 1; motor <= 6; motor++) {
+  const label = document.createElement("label");
+  label.innerHTML = `<input type="checkbox"> M${motor}`;
+  $("dirs").appendChild(label);
+  const box = label.firstChild;
+  dirBoxes.push(box);
+  dirLabels.push(label.lastChild);
+  box.addEventListener("change", async () => {
+    const target = directionTarget(motor);
+    if (!target) return;
+    let name, value;
+    if (target.dshot) {
+      name = "SERVO_BLH_RVMASK";
+      const bit = 1 << (target.output - 1);
+      value = (Math.round(lastWatch.SERVO_BLH_RVMASK || 0) & ~bit) | (box.checked ? bit : 0);
+    } else {
+      name = `SERVO${target.output}_REVERSED`;
+      value = box.checked ? 1 : 0;
+    }
+    const result = await post("/api/param", {name, value});
+    if (!result.ok) toast(`${name}: ${result.error}`);
+  });
+}
+const limitInputs = {};
+LIMITS.forEach(([name, label]) => {
+  const row = document.createElement("div");
+  row.className = "row";
+  row.innerHTML = `<input type="text" size="6" data-name="${name}"> <span>${label} <span class="note">${name}</span></span>`;
+  $("limits").appendChild(row);
+  const input = row.firstChild;
+  limitInputs[name] = input;
+  input.addEventListener("keydown", async event => {
+    if (event.key !== "Enter") return;
+    const value = parseFloat(input.value.replace(",", "."));
+    if (Number.isNaN(value)) return toast("A number is required");
+    const result = await post("/api/param", {name, value});
+    if (!result.ok) toast(`${name}: ${result.error}`);
+    input.blur();
+  });
+});
+
+/* ----------------------------------------------------------- parameters */
+async function loadParams(force) {
+  if (paramsBusy || !state) return;
+  if (!force && state.params.rev === paramsRev) return;
+  paramsBusy = true;
+  try {
+    const data = await get("/api/params");
+    params = data.params;
+    paramsRev = data.rev;
+    renderParams(false);
+  } finally {
+    paramsBusy = false;
+  }
+}
+function renderParams(forceRebuild) {
+  const body = $("ptable");
+  const query = $("filter").value.trim().toUpperCase();
+  const matching = params.filter(p => !query || p.name.includes(query));
+  const shown = matching.slice(0, 400);
+  const editing = body.querySelector("tr.dirty") || body.contains(document.activeElement);
+  const sameRows = body.children.length === shown.length &&
+    shown.every((p, i) => body.children[i].dataset.name === p.name);
+  if (sameRows && !forceRebuild) {
+    shown.forEach((p, i) => {
+      const row = body.children[i];
+      const input = row.querySelector("input");
+      if (row.classList.contains("dirty") || input === document.activeElement) return;
+      input.value = input.dataset.orig = show(p.value, p.type);
+    });
+  } else if (!editing || forceRebuild) {
+    body.innerHTML = shown.map(p => {
+      const text = show(p.value, p.type);
+      return `<tr data-name="${p.name}"><td class="pn">${p.name}</td>` +
+        `<td><input type="text" value="${text}" data-orig="${text}"></td><td class="res"></td></tr>`;
+    }).join("");
+  }
+  const loading = state && state.params.loading;
+  $("pcount").textContent = loading
+    ? `reading ${state.params.count} of ${state.params.total || "?"}…`
+    : `${matching.length} of ${params.length}` + (matching.length > shown.length ? ", first 400 shown" : "");
+}
+$("filter").addEventListener("input", () => renderParams(true));
+$("refresh").addEventListener("click", () => command("params_refresh"));
+$("export").addEventListener("click", () => { window.location = "/api/params/export"; });
+$("ptable").addEventListener("input", event => {
+  const row = event.target.closest("tr");
+  row.classList.remove("saved", "failed");
+  row.classList.toggle("dirty", event.target.value !== event.target.dataset.orig);
+});
+$("ptable").addEventListener("keydown", async event => {
+  const input = event.target;
+  const row = input.closest("tr");
+  if (event.key === "Escape") {
+    input.value = input.dataset.orig;
+    row.classList.remove("dirty");
+    return;
+  }
+  if (event.key !== "Enter") return;
+  const value = parseFloat(input.value.replace(",", "."));
+  const note = row.querySelector(".res");
+  if (Number.isNaN(value)) { note.textContent = "a number is required"; return; }
+  note.textContent = "…";
+  const result = await post("/api/param", {name: row.dataset.name, value});
+  row.classList.remove("dirty");
+  row.classList.toggle("saved", result.ok);
+  row.classList.toggle("failed", !result.ok);
+  note.textContent = result.ok ? "written" : result.error;
+  if (result.value !== undefined && result.value !== null) {
+    const known = params.find(p => p.name === row.dataset.name);
+    input.value = input.dataset.orig = show(result.value, known ? known.type : 9);
+  }
+});
+
+/* -------------------------------------------------- loading a parameter set */
+let diffItems = [];
+async function openDiff(title, text) {
+  const result = await post("/api/params/diff", {text});
+  diffItems = result.items || [];
+  const changed = diffItems.filter(i => i.changed && i.known);
+  const unknown = diffItems.filter(i => !i.known);
+  $("difftitle").textContent = title;
+  $("diffsummary").textContent = `The file has ${diffItems.length} parameters: ${changed.length} will change, ` +
+    `${diffItems.length - changed.length - unknown.length} already match` +
+    (unknown.length ? `, ${unknown.length} not in this firmware` : "") + ".";
+  $("diffrows").innerHTML = diffItems.filter(i => i.changed).map(i =>
+    `<tr><td><input type="checkbox" data-name="${i.name}" ${i.known ? "checked" : "disabled"}></td>` +
+    `<td class="pn">${i.name}</td><td>${i.known ? show(i.current, 9) : "not in firmware"}</td>` +
+    `<td>${show(i.new, 9)}</td></tr>`).join("") ||
+    `<tr><td colspan="4" class="note">Everything already matches; nothing to write.</td></tr>`;
+  $("diffapply").disabled = changed.length === 0;
+  $("diff").showModal();
+}
+$("preset").addEventListener("change", async () => {
+  const name = $("preset").value;
+  $("preset").value = "";
+  if (!name) return;
+  if (!params.length) return toast("Parameters have not been read yet");
+  const file = await get("/api/preset?name=" + encodeURIComponent(name));
+  if (file.ok) openDiff(name, file.text); else toast(file.error);
+});
+$("pickfile").addEventListener("click", () => $("file").click());
+$("file").addEventListener("change", async () => {
+  const file = $("file").files[0];
+  $("file").value = "";
+  if (file) openDiff(file.name, await file.text());
+});
+$("diffcancel").addEventListener("click", () => $("diff").close());
+$("diffapply").addEventListener("click", async () => {
+  const wanted = new Set(Array.from($("diffrows").querySelectorAll("input:checked")).map(b => b.dataset.name));
+  const items = diffItems.filter(i => wanted.has(i.name)).map(i => ({name: i.name, value: i.new}));
+  $("diffapply").disabled = true;
+  $("diffapply").textContent = "Writing…";
+  const result = await post("/api/params/apply", {items});
+  $("diffapply").textContent = "Write";
+  $("diff").close();
+  const failed = (result.results || []).filter(r => !r.ok);
+  if (failed.length) toast("Not written: " + failed.map(r => r.name).join(", "));
+});
+
+/* ---------------------------------------------------------- calibration */
+document.querySelectorAll("[data-cmd]").forEach(button => {
+  button.addEventListener("click", () => command(button.dataset.cmd));
+});
+$("accelcal").addEventListener("click", () => command("accelcal"));
+$("accelbox").addEventListener("click", event => {
+  if (event.target.id === "accelnext") command("accel_next");
+});
+function renderAccel(accel) {
+  const box = $("accelbox");
+  let html;
+  if (accel.active && accel.waiting) {
+    html = `<div class="big">${accel.hint || escapeHtml(accel.prompt)}</div>` +
+      `<p>Step ${accel.step + 1} of 6. Hold it still, then click.</p>` +
+      `<button id="accelnext" class="primary">Done, next</button>`;
+  } else if (accel.active) {
+    html = "Waiting for the flight controller…";
+  } else {
+    html = accel.result || "The board has to be placed on each of its six sides in turn.";
+  }
+  if (box.dataset.html !== html) { box.innerHTML = html; box.dataset.html = html; }
+}
+
+/* --------------------------------------------------------------- render */
+$("clearlog").addEventListener("click", () => { $("log").innerHTML = ""; });
+function appendTexts(texts) {
+  if (!texts.length) return;
+  const log = $("log");
+  const atBottom = log.scrollHeight - log.scrollTop - log.clientHeight < 40;
+  texts.forEach(item => {
+    const line = document.createElement("div");
+    const time = new Date(item.t * 1000).toLocaleTimeString("en-GB");
+    const level = item.sev <= 3 ? "s-bad" : item.sev === 4 ? "s-warn" : "";
+    line.className = (item.src === "GUI" ? "gui " : "") + level;
+    line.innerHTML = `<span class="t">${time}</span> ${item.src === "GUI" ? "·" : "AP:"} ${escapeHtml(item.text)}`;
+    log.appendChild(line);
+    since = Math.max(since, item.n);
+  });
+  while (log.children.length > 600) log.removeChild(log.firstChild);
+  if (atBottom) log.scrollTop = log.scrollHeight;
+}
+function render(s) {
+  const vehicle = s.vehicle;
+  const link = $("link");
+  link.textContent = s.status;
+  link.className = "pill " + (vehicle.alive ? "ok" : s.want ? "warn" : "");
+  $("connect").hidden = s.open;
+  $("free").hidden = !s.want;
+  if (document.activeElement !== $("port") && s.endpoint && $("port").value !== s.endpoint &&
+      Array.from($("port").options).some(o => o.value === s.endpoint)) $("port").value = s.endpoint;
+
+  const armed = $("armed");
+  armed.textContent = !vehicle.alive ? "no link" : vehicle.armed ? "ARMED" : "DISARMED";
+  armed.className = "pill " + (vehicle.alive && vehicle.armed ? "bad" : vehicle.alive ? "ok" : "");
+  if (document.activeElement !== $("mode") && vehicle.mode !== null) $("mode").value = String(vehicle.mode);
+  const battery = s.battery;
+  // The percentage the autopilot reports is counted from consumed current
+  // against BATT_CAPACITY since boot, not measured, so it is not shown.
+  const powered = battery.voltage !== null && battery.voltage >= 1;
+  $("batt").textContent = battery.voltage === null ? "— V"
+    : !powered ? "no battery"
+    : battery.voltage.toFixed(2) + " V" + (battery.current === null ? "" : ` · ${battery.current.toFixed(1)} A`);
+  $("batt").title = battery.voltage !== null && !powered
+    ? "The flight controller measures 0 V on its battery input: it is running from USB only."
+    : "Battery voltage and current measured by the flight controller";
+  ["arm", "disarm", "estop", "mode"].forEach(id => { $(id).disabled = !vehicle.alive; });
+  $("estop").textContent = s.vtx.estop ? "STOP active — release" : "STOP";
+  $("estop").classList.toggle("on", s.vtx.estop);
+
+  s.rc.ch.forEach((value, i) => setBar(rcBars[i], value));
+  /* One bar per motor; the value comes from whichever output pad carries
+     that motor (SERVOn_FUNCTION), e.g. M5 on out 7 after a move to M7/M8. */
+  OUT_LABELS.forEach((label, i) => {
+    const output = (s.motor_outputs || {})[i + 1];
+    const value = output ? s.servo[output - 1] : null;
+    const text = `${label} · ${output ? `out ${output}` : "no output"}`;
+    [outBars[i], outBars2[i]].forEach(bar => {
+      if (bar.label.textContent !== text) bar.label.textContent = text;
+      setBar(bar, value);
+    });
+  });
+  $("rcinfo").textContent = s.vtx.enabled ? "Sticks come from the console's virtual transmitter."
+    : s.rc.count ? `Receiver connected: ${s.rc.count} channels.`
+    : s.rc.count === 0 ? "Receiver silent: the transmitter is off or not bound." : "";
+  const fmt = value => value === null ? "—" : value.toFixed(1) + "°";
+  $("roll").textContent = fmt(s.attitude.roll);
+  $("pitch").textContent = fmt(s.attitude.pitch);
+  $("yaw").textContent = fmt(s.attitude.yaw);
+
+  const checks = $("checks");
+  if (s.checks.length) {
+    const bad = s.checks.filter(c => !c.ok);
+    const html = (bad.length ? "" : `<div class="check good"><span>✓</span><span>Motor parameters are correct</span></div>`) +
+      bad.map(c => `<div class="check bad"><span>✗</span><span>${c.name}</span><span>${show(c.value, 9)}</span><span>${c.note}</span></div>`).join("");
+    if (checks.dataset.html !== html) { checks.innerHTML = html; checks.dataset.html = html; }
+  }
+
+  $("vtx").textContent = s.vtx.enabled ? "Turn off" : "Turn on";
+  $("vtx").classList.toggle("primary", !s.vtx.enabled);
+  $("vtx").disabled = !vehicle.alive;
+  const mine = s.vtx.enabled && s.vtx.owner === TAB_ID;
+  sliders.forEach(slider => { slider.disabled = !mine; });
+  $("vtxnote").textContent = mine ? "on: the flight controller follows these sticks"
+    : s.vtx.enabled ? "on in another tab" : "off";
+
+  const watch = s.watch;
+  lastWatch = watch;
+  lastOutputs = s.motor_outputs || {};
+  dirBoxes.forEach((box, i) => {
+    const motor = i + 1;
+    const target = directionTarget(motor);
+    dirLabels[i].textContent = target ? ` M${motor} (out ${target.output})` : ` M${motor} (no output)`;
+    if (!target) {
+      box.disabled = true;
+      box.checked = false;
+    } else if (target.dshot) {
+      box.disabled = !("SERVO_BLH_RVMASK" in watch);
+      if (!box.disabled) box.checked = Boolean(Math.round(watch.SERVO_BLH_RVMASK) & (1 << (target.output - 1)));
+    } else {
+      const name = `SERVO${target.output}_REVERSED`;
+      box.disabled = !(name in watch);
+      if (name in watch) box.checked = Boolean(Math.round(watch[name]));
+    }
+  });
+  LIMITS.forEach(([name]) => {
+    const input = limitInputs[name];
+    input.disabled = !(name in watch);
+    if (name in watch && document.activeElement !== input) input.value = show(watch[name], 9);
+  });
+
+  renderAccel(s.accel);
+  const mag = Object.entries(s.mag);
+  if (mag.length) {
+    $("magbox").textContent = mag.map(([id, m]) =>
+      `Compass ${Number(id) + 1}: ${m.status} ${m.pct}%` + (m.fitness === null ? "" : `, fitness ${m.fitness}`)).join(" · ");
+  }
+  appendTexts(s.texts);
+  if ($("tab-params").classList.contains("active")) {
+    if (s.params.rev !== paramsRev) loadParams(false); else renderParams(false);
+  }
+}
+
+async function poll() {
+  try {
+    state = await get("/api/state?since=" + since);
+    $("offline").style.display = "none";
+    if (!portsLoaded) { portsLoaded = true; await loadPorts(); }
+    render(state);
+  } catch (error) {
+    $("offline").style.display = "block";
+  } finally {
+    // Poll slowly while the console program is not running.
+    setTimeout(poll, $("offline").style.display === "block" ? 1000 : 250);
+  }
+}
+poll();
+</script>
+</body>
+</html>

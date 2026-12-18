@@ -1,0 +1,52 @@
+# Manual flying set for the whale gondola: sticks go straight to the motors,
+# and nothing depends on the airship holding still.
+#   - no roll/pitch stabilisation (the gondola hangs under the hull and keeps
+#     itself level; with these loops on, M1-M4 keep correcting every sway)
+#   - the left stick left/right turns M5 and M6 against each other ("tank
+#     turn"), full stick = full opposite thrust
+#   - the gyro barely takes part in that turn: a gondola swinging at 30 deg/s
+#     moves the outputs by about 85 us, less than the external ESCs need to
+#     start.  (The yaw stick only works through the yaw rate loop in this
+#     firmware, so the loop cannot be removed completely; a low gain with a
+#     high stick rate makes the stick dominate.)
+#   - no gyro calibration at power-on, which needs several seconds of perfect
+#     stillness; the offsets saved by the last calibration are used
+#   - the pre-arm checks on the inertial sensors (gyros/accelerometers
+#     calibrated and consistent) do not block arming
+#   - full stick = full power
+#
+# It does NOT touch motor directions (SERVO_BLH_RVMASK), the board
+# orientation (AHRS_ORIENTATION) or stored calibrations, so it is safe to load
+# on either board.  motorblimp-sixmotor-installed.parm is different: it
+# carries the first board's orientation, motor directions and low limits.
+
+ATC_ANG_RLL_P 0
+ATC_ANG_PIT_P 0
+ATC_ANG_YAW_P 0
+ATC_RAT_RLL_P 0
+ATC_RAT_RLL_I 0
+ATC_RAT_RLL_D 0
+ATC_RAT_RLL_FF 0
+ATC_RAT_PIT_P 0
+ATC_RAT_PIT_I 0
+ATC_RAT_PIT_D 0
+ATC_RAT_PIT_FF 0
+
+# Full stick asks for 180 deg/s (the top of the documented range);
+# 0.33 * 3.14 rad/s = full opposite thrust.
+ATC_RAT_YAW_P 0.33
+ATC_RAT_YAW_I 0
+ATC_RAT_YAW_D 0
+ATC_RAT_YAW_FF 0
+ATC_RAT_YAW_MAX 180
+MAN_YAW_RATE 180
+
+MAN_FWD_MAX 1
+MAN_UP_MAX 1
+MIX_OUT_MAX 1
+MIX_DEADBAND 0.02
+
+# 0 = never calibrate the gyros at power-on.
+INS_GYR_CAL 0
+# Bit 4 (value 16) = skip the inertial-sensor pre-arm checks.
+ARMING_SKIPCHK 16

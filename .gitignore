@@ -1,0 +1,12 @@
+.DS_Store
+__pycache__/
+*.py[cod]
+*.apj
+*.hex
+*.bin
+*.elf
+*.tlog*
+althold_*.csv
+logs/
+build*/
+.venv/

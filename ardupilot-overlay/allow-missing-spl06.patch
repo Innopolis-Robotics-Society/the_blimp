@@ -1,0 +1,14 @@
+diff --git a/libraries/AP_HAL_ChibiOS/hwdef/MicoAir743v2/hwdef.dat b/libraries/AP_HAL_ChibiOS/hwdef/MicoAir743v2/hwdef.dat
+index a4b839a..0f4947d 100644
+--- a/libraries/AP_HAL_ChibiOS/hwdef/MicoAir743v2/hwdef.dat
++++ b/libraries/AP_HAL_ChibiOS/hwdef/MicoAir743v2/hwdef.dat
+@@ -170,4 +170,7 @@ define HAL_OSD_TYPE_DEFAULT 1
+ ROMFS_WILDCARD libraries/AP_OSD/fonts/font*.bin
+ 
+ # setup for BF migration
+-define HAL_FRAME_TYPE 12
+\ No newline at end of file
++define HAL_FRAME_TYPE 12
++# ArduMotorBlimp: boot without the SPL06 barometer (dead sensor on one board);
++# the airship flies on sticks, only altitude hold needs the baro
++define HAL_BARO_ALLOW_INIT_NO_BARO 1

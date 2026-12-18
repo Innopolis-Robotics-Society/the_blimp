@@ -1,0 +1,18 @@
+# Strong "tank" turn on the horizontal motors: the yaw stick (RC4, left stick
+# left/right) drives M5 and M6 in opposite directions.
+#
+# The yaw stick asks for a yaw rate; the rate loop turns the difference
+# between the asked and the measured rate into a differential command
+# (MIX_M5_YAW +1, MIX_M6_YAW -1).  With the firmware default gain 0.25 a full
+# stick gives only about +/-65 us, less than the external ESCs need to start.
+# These values give full opposite thrust at about 85 % stick while the hull
+# is not turning yet, easing off as it reaches the asked rate.
+#
+# NOT flight tested.  If the nose oscillates left-right in flight, lower
+# ATC_RAT_YAW_P (back towards 0.25).
+MAN_YAW_RATE 45
+ATC_RAT_YAW_MAX 45
+ATC_RAT_YAW_P 1.5
+ATC_RAT_YAW_I 0
+ATC_RAT_YAW_D 0
+ATC_RAT_YAW_FF 0

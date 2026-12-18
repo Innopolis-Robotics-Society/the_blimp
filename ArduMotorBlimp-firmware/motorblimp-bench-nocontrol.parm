@@ -1,0 +1,23 @@
+# Bench only: stabilisation completely off, motor outputs follow the sticks
+# through the mixer and nothing else.
+#   left stick up/down    -> M5 and M6 identical (forward/backward)
+#   right stick up/down   -> M1-M4 identical (vertical)
+#   roll and yaw sticks   -> no effect (their rate loops are zeroed)
+# Load, then DISARM and re-arm so the controller state is reset.
+# Restore afterwards: param load motorblimp-sixmotor-installed.parm
+
+ATC_ANG_RLL_P 0
+ATC_ANG_PIT_P 0
+ATC_ANG_YAW_P 0
+ATC_RAT_RLL_P 0
+ATC_RAT_RLL_I 0
+ATC_RAT_RLL_D 0
+ATC_RAT_RLL_FF 0
+ATC_RAT_PIT_P 0
+ATC_RAT_PIT_I 0
+ATC_RAT_PIT_D 0
+ATC_RAT_PIT_FF 0
+ATC_RAT_YAW_P 0
+ATC_RAT_YAW_I 0
+ATC_RAT_YAW_D 0
+ATC_RAT_YAW_FF 0
