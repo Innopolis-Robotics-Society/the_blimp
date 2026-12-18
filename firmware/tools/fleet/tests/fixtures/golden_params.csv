@@ -1,0 +1,7 @@
+key,type,encoding,value
+settings,namespace,,
+ssid,data,string,DroneBridge for ESP32
+esp32_mode,data,u8,4
+baud,data,i32,57600
+trans_pack_size,data,u16,576
+espnow_secret,data,string,Ys3QQOKCbzfUE5g6GMIn-5VKoQFLE1dHW-ng2xrU9ts

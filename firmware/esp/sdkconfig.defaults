@@ -1,0 +1,16 @@
+# Дефолты sdkconfig прошивки ESP-узла blimpnet.
+
+# Ядро blimpnet — C++20 без исключений/RTTI (как в прошивке FC).
+CONFIG_COMPILER_CXX_EXCEPTIONS=n
+CONFIG_COMPILER_CXX_RTTI=n
+
+# Суперцикл узла и тики роутера — 1 мс гранулярность.
+CONFIG_FREERTOS_HZ=1000
+
+# Консоль/CLI узла и логи — свой стек побольше.
+CONFIG_ESP_MAIN_TASK_STACK_SIZE=8192
+
+# OTA: два слота (partitions.csv), флеш 8 МБ.
+CONFIG_ESPTOOLPY_FLASHSIZE_8MB=y
+CONFIG_PARTITION_TABLE_CUSTOM=y
+CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="partitions.csv"

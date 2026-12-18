@@ -1,0 +1,27 @@
+<?xml version="1.0"?>
+<!--
+  blimp.xml — минимальный диалект MAVLink 2 проекта (v0).
+  См. firmware/docs/protocol.md. Регенерация кода: scripts/generate_mavlink.sh
+
+  Правила эволюции: изменения — только обратно совместимые (extensions),
+  либо новая версия диалекта. Каждое сообщение — проверяется golden-векторами.
+-->
+<mavlink>
+  <include>common.xml</include>
+  <version>0</version>
+  <dialect>0</dialect>
+  <messages>
+    <!-- Состояние единственной UWB-метки: ESP-мост -> FC (и в телеметрию на землю).
+         Координаты — локальные координаты зала, метры. -->
+    <message id="14000" name="BLIMP_UWB_STATUS">
+      <description>UWB tag state: local hall position, validity and freshness.</description>
+      <field type="uint64_t" name="time_usec" units="us">Timestamp on the bridge.</field>
+      <field type="float" name="x_m" units="m">X in local hall frame.</field>
+      <field type="float" name="y_m" units="m">Y in local hall frame.</field>
+      <field type="float" name="z_m" units="m">Z in local hall frame.</field>
+      <field type="uint16_t" name="age_ms" units="ms">Data age at send time.</field>
+      <field type="uint8_t" name="quality" units="%">Fix quality, 0..100.</field>
+      <field type="uint8_t" name="valid">1 if fix is valid.</field>
+    </message>
+  </messages>
+</mavlink>

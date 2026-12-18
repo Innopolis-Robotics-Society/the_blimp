@@ -1,0 +1,1329 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>fleet — сеть ESP-точек</title>
+<style>
+  :root {
+    --bg: #12161c; --panel: #1b222c; --panel2: #212a36; --line: #2d3846;
+    --text: #dbe4ee; --muted: #8fa1b3; --accent: #4db2ff; --ok: #46c98a;
+    --bad: #e0645c; --warn: #e0b64c;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text);
+         font: 14px/1.45 "Segoe UI", system-ui, sans-serif; }
+  header { display: flex; align-items: center; gap: 14px; padding: 10px 18px;
+           background: var(--panel); border-bottom: 1px solid var(--line);
+           position: sticky; top: 0; z-index: 5; }
+  header h1 { margin: 0; font-size: 18px; letter-spacing: 1px; }
+  header h1 .blink { color: var(--accent); }
+  .badge { padding: 2px 10px; border-radius: 10px; font-size: 12px;
+           background: var(--panel2); border: 1px solid var(--line); }
+  nav { display: flex; gap: 6px; margin-left: auto; flex-wrap: wrap; }
+  nav button { background: var(--panel2); color: var(--muted); border: 1px solid var(--line);
+               padding: 7px 14px; border-radius: 6px; cursor: pointer; font-size: 14px; }
+  nav button.active { color: var(--text); border-color: var(--accent); }
+  main { padding: 16px 18px 40px; max-width: 1100px; margin: 0 auto; }
+  section.tab { display: none; }
+  section.tab.active { display: block; }
+  h2 { font-size: 16px; margin: 18px 0 10px; }
+  h3 { font-size: 14px; margin: 14px 0 8px; color: var(--muted); }
+  .panel { background: var(--panel); border: 1px solid var(--line);
+           border-radius: 8px; padding: 14px; margin-bottom: 14px; }
+  table { border-collapse: collapse; width: 100%; font-size: 13px; }
+  th, td { text-align: left; padding: 6px 10px; border-bottom: 1px solid var(--line); }
+  th { color: var(--muted); font-weight: 600; }
+  tr:last-child td { border-bottom: none; }
+  .ok { color: var(--ok); } .bad { color: var(--bad); } .warn { color: var(--warn); }
+  .muted { color: var(--muted); }
+  button.act { background: var(--accent); color: #08121c; border: none;
+               padding: 8px 16px; border-radius: 6px; cursor: pointer; font-weight: 600; }
+  button.act.secondary { background: var(--panel2); color: var(--text);
+                         border: 1px solid var(--line); }
+  button.act:disabled { opacity: 0.5; cursor: default; }
+  input, select { background: var(--panel2); color: var(--text);
+                  border: 1px solid var(--line); border-radius: 5px;
+                  padding: 6px 8px; font-size: 13px; }
+  input:focus, select:focus { outline: none; border-color: var(--accent); }
+  label.small { font-size: 12px; color: var(--muted); display: block; margin-bottom: 2px; }
+  pre.log { background: #0d1117; border: 1px solid var(--line); border-radius: 6px;
+            padding: 10px 12px; min-height: 90px; max-height: 320px; overflow: auto;
+            white-space: pre-wrap; font: 12px/1.5 "Cascadia Mono", Consolas, monospace; }
+  .row { display: flex; gap: 12px; flex-wrap: wrap; align-items: end; }
+  .row > div { display: flex; flex-direction: column; }
+  .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr));
+          gap: 10px 16px; }
+  .field label { font-size: 12px; color: var(--muted); display: block; margin-bottom: 2px; }
+  .field input, .field select { width: 100%; }
+  .field .hint { font-size: 11px; color: var(--muted); margin-top: 2px; }
+  .groupbox { border: 1px solid var(--line); border-radius: 7px; padding: 10px 12px;
+              margin-bottom: 10px; }
+  .groupbox legend { color: var(--accent); font-size: 12px; padding: 0 6px; }
+  .pill { display: inline-block; padding: 1px 8px; border-radius: 9px; font-size: 11px;
+          border: 1px solid var(--line); }
+  .pill.up { color: var(--ok); border-color: var(--ok); }
+  .pill.down { color: var(--bad); border-color: var(--bad); }
+  .statcards { display: flex; gap: 10px; flex-wrap: wrap; margin-bottom: 10px; }
+  .statcard { background: var(--panel2); border: 1px solid var(--line);
+              border-radius: 7px; padding: 8px 14px; min-width: 110px; }
+  .statcard .v { font-size: 18px; font-weight: 600; }
+  .statcard .k { font-size: 11px; color: var(--muted); }
+  .columns { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
+  @media (max-width: 800px) { .columns { grid-template-columns: 1fr; } }
+  #console-out { min-height: 200px; }
+  .cmdline { display: flex; gap: 8px; margin-bottom: 8px; }
+  .cmdline input { flex: 1; font-family: Consolas, monospace; }
+  .mapwrap { background: #0d1117; border: 1px solid var(--line); border-radius: 6px;
+             margin-top: 10px; overflow: hidden; }
+  #fleet-svg { display: block; width: 100%; height: auto; }
+  .maplegend { display: flex; gap: 16px; flex-wrap: wrap; margin-top: 8px;
+               font-size: 12px; color: var(--muted); align-items: center; }
+  .maplegend .dot { display: inline-block; width: 10px; height: 10px;
+                    border-radius: 50%; margin-right: 5px; vertical-align: middle; }
+  textarea { background: var(--panel2); color: var(--text); border: 1px solid var(--line);
+             border-radius: 5px; padding: 6px 8px; width: 100%;
+             font: 12px/1.5 "Cascadia Mono", Consolas, monospace; }
+  textarea:focus { outline: none; border-color: var(--accent); }
+</style>
+</head>
+<body>
+<header>
+  <h1>fleet<span class="blink">.</span>web</h1>
+  <span id="mode-badge" class="badge">…</span>
+  <span id="status-note" class="muted"></span>
+  <nav>
+    <button data-tab="dashboard" class="active">Дашборд</button>
+    <button data-tab="map">Карта</button>
+    <button data-tab="node">Узел</button>
+    <button data-tab="monitor">Монитор</button>
+    <button data-tab="linktest">Link test</button>
+    <button data-tab="console">Консоль</button>
+  </nav>
+</header>
+
+<main>
+
+<!-- ============================ Дашборд ============================ -->
+<section id="tab-dashboard" class="tab active">
+  <div class="panel">
+    <div class="row" style="justify-content: space-between">
+      <h2 style="margin:0">Узлы сети</h2>
+      <div class="row">
+        <button class="act" id="btn-refresh" onclick="refreshNodes()">Обновить</button>
+      </div>
+    </div>
+    <table id="nodes-table">
+      <thead><tr>
+        <th>Имя</th><th>Статус</th><th>Чип</th><th>MAC</th><th>Прошивка</th>
+        <th>Режим</th><th>Proto</th><th>Baud</th><th></th>
+      </tr></thead>
+      <tbody></tbody>
+    </table>
+    <div class="muted" id="nodes-empty" style="display:none">
+      узлов нет — нажмите «Обновить» (опрос через esptool/HTTP)</div>
+  </div>
+  <div class="panel">
+    <h3>Команда узлу (blimpnet)</h3>
+    <div class="row">
+      <select id="nc-target"></select>
+      <input id="nc-cmd" placeholder="info / stats / neighbors / ping 0x0011 ..." size="42"
+             onkeydown="if(event.key==='Enter')runNodeCmd()">
+      <button class="act" onclick="runNodeCmd()">Выполнить</button>
+    </div>
+    <pre class="log" id="nc-out" style="display:none"></pre>
+  </div>
+  <div class="panel">
+    <h3>лог обновления</h3>
+    <pre class="log" id="dash-log">—</pre>
+  </div>
+</section>
+
+<!-- ============================ Карта флота ============================ -->
+<section id="tab-map" class="tab">
+  <div class="panel">
+    <div class="row" style="justify-content: space-between">
+      <h2 style="margin:0">Карта зала</h2>
+      <div class="row">
+        <span id="fleet-note" class="muted">—</span>
+        <button class="act secondary" onclick="loadFleet()">Обновить</button>
+      </div>
+    </div>
+    <div class="mapwrap">
+      <svg id="fleet-svg" viewBox="0 0 1000 640" preserveAspectRatio="xMidYMid meet"></svg>
+    </div>
+    <div class="maplegend">
+      <span><span class="dot" style="background:var(--ok)"></span>жив</span>
+      <span><span class="dot" style="background:var(--warn)"></span>нет данных (последняя позиция)</span>
+      <span><span class="dot" style="background:var(--accent)"></span>якорь UWB</span>
+      <span><span class="dot" style="background:var(--accent)"></span>ACTIVE</span>
+      <span><span class="dot" style="background:var(--muted)"></span>STANDBY</span>
+      <span><span class="dot" style="background:var(--warn)"></span>точка миссии (клик по карте — добавить)</span>
+      <span class="muted" id="fleet-scale">координаты: метры (x/y — плоскость зала, как LOCAL_POSITION_NED)</span>
+    </div>
+  </div>
+  <div class="panel">
+    <div class="row" style="justify-content: space-between">
+      <h2 style="margin:0">Миссия (клик точек на карте)</h2>
+      <span id="mission-status" class="muted">миссия не задана</span>
+    </div>
+    <div class="row" style="margin-top:8px">
+      <div><label class="small">Аппарат</label>
+        <select id="mission-target" onchange="onMissionTarget()"></select></div>
+      <div><label class="small">Высота z, м (NED: вниз +)</label>
+        <input id="mission-z" type="number" step="0.1" value="-2" size="6"></div>
+      <button class="act secondary" onclick="missionClear()">Очистить</button>
+    </div>
+    <table id="mission-table">
+      <thead><tr><th>№</th><th>x, м</th><th>y, м</th><th>z, м</th><th>порядок / удалить</th></tr></thead>
+      <tbody></tbody>
+    </table>
+    <div class="muted" id="mission-empty">
+      клик по карте добавляет точку (порядок кликов — порядок выполнения);
+      правка координат и удаление — в списке</div>
+    <div class="row" style="margin-top:10px">
+      <button class="act" onclick="missionUpload()">Залить</button>
+      <button class="act" onclick="missionStart()">Выполнить</button>
+      <button class="act secondary" onclick="missionCancel()">Стоп</button>
+      <span class="muted">заливка — транспорт миссий (сим-аппарат; позже MAVLink MISSION)</span>
+    </div>
+    <div class="muted" id="mission-note"></div>
+  </div>
+  <div class="panel">
+    <h3>Объекты</h3>
+    <table id="fleet-table">
+      <thead><tr>
+        <th>Аппарат</th><th>Статус</th><th>Роль</th><th>x, м</th><th>y, м</th>
+        <th>z, м</th><th>Возраст, с</th><th>Точек трека</th>
+      </tr></thead>
+      <tbody></tbody>
+    </table>
+    <div class="muted" id="fleet-empty" style="display:none">
+      объектов нет — позиции приходят из телеметрии (монитор) и API /api/fleet/position</div>
+  </div>
+  <div class="panel">
+    <div class="row" style="justify-content: space-between">
+      <h2 style="margin:0">SysID сети</h2>
+      <span class="muted">агрегация по источникам (монитор / feed); роль — ACTIVE/STANDBY (software-plan §3.6)</span>
+    </div>
+    <table id="sysid-table">
+      <thead><tr>
+        <th>SysID</th><th>Аппарат</th><th>Роль</th><th>Статус</th>
+        <th>Источники</th><th>Последние данные</th><th>Возраст, с</th>
+      </tr></thead>
+      <tbody></tbody>
+    </table>
+    <div class="muted" id="sysid-empty" style="display:none">
+      SysID ещё не видели — данные идут из телеметрии (монитор) и API /api/sysids/feed</div>
+  </div>
+  <div class="panel">
+    <h3>Журнал событий</h3>
+    <table id="events-table">
+      <thead><tr><th>Время</th><th>Тип</th><th>Объект</th><th>Событие</th></tr></thead>
+      <tbody></tbody>
+    </table>
+    <div class="muted" id="events-empty" style="display:none">событий нет</div>
+    <div class="muted">смены ролей, потеря/восстановление связи, команды оператора, полученные статусы</div>
+  </div>
+  <div class="panel">
+    <h3>Конфигурация карты (зал / якоря UWB / треки)</h3>
+    <div class="row">
+      <div><label class="small">Зал: x min</label>
+        <input id="hall-xmin" type="number" step="0.1" size="7" placeholder="авто"></div>
+      <div><label class="small">x max</label>
+        <input id="hall-xmax" type="number" step="0.1" size="7" placeholder="авто"></div>
+      <div><label class="small">y min</label>
+        <input id="hall-ymin" type="number" step="0.1" size="7" placeholder="авто"></div>
+      <div><label class="small">y max</label>
+        <input id="hall-ymax" type="number" step="0.1" size="7" placeholder="авто"></div>
+      <div><label class="small">Точек на трек</label>
+        <input id="fleet-tlimit" type="number" min="1" max="10000" size="7"></div>
+      <button class="act" onclick="applyFleetConfig()">Применить</button>
+    </div>
+    <div class="field" style="margin-top:10px">
+      <label class="small">Якоря UWB (JSON: [{"id":"A1","x":0,"y":0,"z":2.4}])</label>
+      <textarea id="fleet-anchors" rows="4">[]</textarea>
+    </div>
+    <div class="muted" id="fleet-cfg-msg"></div>
+  </div>
+</section>
+
+<!-- ============================ Узел ============================ -->
+<section id="tab-node" class="tab">
+  <div class="panel">
+    <div class="row">
+      <div>
+        <label class="small">Узел</label>
+        <select id="node-select" onchange="loadNodeDetail()"></select>
+      </div>
+      <div>
+        <label class="small">Прошивка (каталог / «dronebridge»)</label>
+        <input id="flash-fw" value="dronebridge" size="22">
+      </div>
+      <div>
+        <label class="small">&nbsp;</label>
+        <label style="font-size:13px"><input type="checkbox" id="flash-provision" checked>
+          provision после прошивки</label>
+      </div>
+      <button class="act" id="btn-flash" onclick="runFlash()">Flash</button>
+      <button class="act secondary" id="btn-provision" onclick="runProvision()">Provision</button>
+    </div>
+    <div id="node-meta" class="muted" style="margin-top:10px">—</div>
+  </div>
+
+  <div class="panel">
+    <h3>Конфигурация (NVS, namespace «settings»)</h3>
+    <div id="settings-form"><span class="muted">выберите узел</span></div>
+  </div>
+
+  <div class="panel">
+    <h3>лог операции (стрим)</h3>
+    <pre class="log" id="node-log">—</pre>
+  </div>
+</section>
+
+<!-- ============================ Монитор ============================ -->
+<section id="tab-monitor" class="tab">
+  <div class="panel">
+    <div class="row">
+      <div>
+        <label class="small">Узел</label>
+        <select id="monitor-select"></select>
+      </div>
+      <button class="act" id="btn-mon-start" onclick="startMonitor()">Старт</button>
+      <button class="act secondary" id="btn-mon-stop" onclick="stopMonitor()">Стоп</button>
+      <span id="mon-state" class="muted">монитор не запущен</span>
+    </div>
+  </div>
+  <div class="panel">
+    <div class="statcards" id="mon-cards"></div>
+    <div class="columns">
+      <div>
+        <h3>MAVLink — типы сообщений</h3>
+        <table id="mon-mav"><tbody></tbody></table>
+      </div>
+      <div>
+        <h3>CRSF — фреймы</h3>
+        <table id="mon-crsf"><tbody></tbody></table>
+        <h3>CRSF Link Statistics</h3>
+        <div id="mon-link" class="muted">—</div>
+      </div>
+    </div>
+    <h3>Последние значения телеметрии</h3>
+    <table id="mon-telemetry">
+      <thead><tr><th>Сообщение</th><th>Значения</th></tr></thead>
+      <tbody></tbody>
+    </table>
+  </div>
+</section>
+
+<!-- ============================ Link test ============================ -->
+<section id="tab-linktest" class="tab">
+  <div class="panel">
+    <div class="row">
+      <div><label class="small">Узел A</label>
+        <input id="lt-a" list="nodes-list" value="gnd" size="14"></div>
+      <div><label class="small">Узел B</label>
+        <input id="lt-b" list="nodes-list" value="air1" size="14"></div>
+      <div><label class="small">Кадров</label>
+        <input id="lt-frames" type="number" value="50" min="1" max="1000" size="5"></div>
+      <div><label class="small">Пауза, мс</label>
+        <input id="lt-gap" type="number" value="20" min="0" size="5"></div>
+      <button class="act" id="btn-lt" onclick="runLinkTest()">Запустить A↔B</button>
+    </div>
+    <datalist id="nodes-list"></datalist>
+  </div>
+  <div class="panel">
+    <h3>результат</h3>
+    <div id="lt-result"><span class="muted">—</span></div>
+  </div>
+  <div class="panel">
+    <h3>лог</h3>
+    <pre class="log" id="lt-log">—</pre>
+  </div>
+</section>
+
+<!-- ============================ Консоль ============================ -->
+<section id="tab-console" class="tab">
+  <div class="panel">
+    <div class="cmdline">
+      <input id="console-input" placeholder="например: discover gnd  |  cmd gnd raw fd01 --hex  |  doctor"
+             onkeydown="if(event.key==='Enter') runConsole()">
+      <button class="act" onclick="runConsole()">Выполнить</button>
+    </div>
+    <div class="row" style="margin-bottom:8px">
+      <button class="act secondary" onclick="consoleQuick('doctor')">doctor</button>
+      <button class="act secondary" onclick="consoleQuick('discover --all')">discover --all</button>
+      <button class="act secondary" onclick="consoleQuick('cmd gnd raw fd0102 --hex')">cmd raw (hex)</button>
+      <button class="act secondary" onclick="consoleQuick('help')">help</button>
+    </div>
+    <pre class="log" id="console-out">$ fleet web — консоль команд (discover / doctor / cmd)
+</pre>
+  </div>
+</section>
+
+</main>
+
+<script>
+"use strict";
+
+// ---------------------------------------------------------------- helpers
+
+const $ = (id) => document.getElementById(id);
+const esc = (s) => String(s).replace(/[&<>"']/g,
+  (c) => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+
+async function api(path, body) {
+  const opts = body === undefined ? {} : {
+    method: "POST",
+    headers: {"Content-Type": "application/json"},
+    body: JSON.stringify(body),
+  };
+  const resp = await fetch(path, opts);
+  let data;
+  try { data = await resp.json(); }
+  catch (e) { throw new Error("не JSON в ответе сервера (" + resp.status + ")"); }
+  if (!data.ok) throw new Error(data.error || ("HTTP " + resp.status));
+  return data;
+}
+
+function logLine(el, line) {
+  if (el.textContent === "—") el.textContent = "";
+  el.textContent += line + "\n";
+  el.scrollTop = el.scrollHeight;
+}
+
+// ---------------------------------------------------------------- tabs
+
+document.querySelectorAll("nav button").forEach((btn) => {
+  btn.addEventListener("click", () => switchTab(btn.dataset.tab));
+});
+
+function switchTab(name) {
+  document.querySelectorAll("nav button").forEach(
+    (b) => b.classList.toggle("active", b.dataset.tab === name));
+  document.querySelectorAll("section.tab").forEach(
+    (s) => s.classList.toggle("active", s.id === "tab-" + name));
+  if (name === "monitor" && monTimer) renderMonitor();
+  if (name === "map") {
+    loadFleet();
+    loadSysids();
+    loadEvents();
+    loadMission();
+    if (!fleetTimer) {
+      fleetTimer = setInterval(() => {
+        loadFleet(); loadSysids(); loadEvents(); loadMission();
+      }, 1000);
+    }
+  } else if (fleetTimer) {
+    clearInterval(fleetTimer);
+    fleetTimer = null;
+  }
+}
+
+// ---------------------------------------------------------------- статус/узлы
+
+let nodesCache = [];
+
+async function loadStatus() {
+  try {
+    const st = await api("/api/status");
+    const badge = $("mode-badge");
+    badge.textContent = "реальные узлы";
+    $("status-note").textContent = "узлов в реестре: " + st.nodes_registered;
+  } catch (e) {
+    $("status-note").textContent = "ошибка: " + e.message;
+  }
+}
+
+function nodeRow(n) {
+  const status = n.online
+    ? '<span class="pill up">онлайн</span>'
+    : '<span class="pill down">офлайн</span>';
+  const link = n.link === "espnow"
+    ? '<span class="pill">эфир</span>'
+    : '<span class="pill">USB</span>';
+  const errs = (n.errors && n.errors.length)
+    ? '<div class="muted" style="font-size:11px">' + esc(n.errors.join("; ")) + "</div>" : "";
+  const where = n.port
+    ? esc(n.port)
+    : "эфир через " + esc(n.via || "?") + (n.hops != null ? " · hops " + n.hops : "");
+  const nid = n.node_id != null
+    ? "<div class='muted' style='font-size:11px'>node 0x" +
+      n.node_id.toString(16).padStart(4, "0") + "</div>" : "";
+  const cfg = n.node_id != null
+    ? '<button class="act secondary" onclick="pickNodeCmd(\'' + esc(n.name) +
+      "')\">консоль</button>"
+    : (n.port
+        ? '<button class="act secondary" onclick="openNode(\'' + esc(n.name) +
+          "')\">настроить</button>"
+        : '<span class="muted" style="font-size:11px">—</span>');
+  return "<tr>" +
+    "<td><b>" + esc(n.name) + "</b><div class='muted' style='font-size:11px'>" +
+      where + "</div>" + nid + "</td>" +
+    "<td>" + status + " " + link + errs + "</td>" +
+    "<td>" + esc(n.chip || "—") +
+      (n.chip_id ? "<div class='muted' style='font-size:11px'>" + esc(n.chip_id) + "</div>" : "") +
+    "</td>" +
+    "<td>" + esc(n.mac || "—") + "</td>" +
+    "<td>" + esc(n.firmware || "—") + "</td>" +
+    "<td>" + esc(n.mode || "—") + "</td>" +
+    "<td>" + esc(n.proto || "—") + "</td>" +
+    "<td>" + esc(n.baud ?? "—") + "</td>" +
+    "<td>" + cfg + "</td>" +
+    "</tr>";
+}
+
+async function loadNodes() {
+  try {
+    const data = await api("/api/nodes");
+    nodesCache = data.nodes || [];
+    const tbody = document.querySelector("#nodes-table tbody");
+    tbody.innerHTML = nodesCache.map(nodeRow).join("");
+    $("nodes-empty").style.display = nodesCache.length ? "none" : "block";
+    fillNodeSelects();
+  } catch (e) {
+    $("nodes-empty").textContent = "ошибка: " + e.message;
+    $("nodes-empty").style.display = "block";
+  }
+}
+
+function fillNodeSelects() {
+  // Действия (flash/monitor/линк-тест) — только для узлов с COM-портом;
+  // узлы «по эфиру» в дашборде видны, но управляются через своего соседа.
+  const ported = nodesCache.filter((n) => n.port);
+  const opts = ported.map(
+    (n) => '<option value="' + esc(n.name) + '">' + esc(n.name) +
+           " (" + esc(n.port) + ")</option>").join("");
+  for (const id of ["node-select", "monitor-select"]) {
+    const sel = $(id);
+    const prev = sel.value;
+    sel.innerHTML = opts;
+    if (prev) sel.value = prev;
+  }
+  $("nodes-list").innerHTML = ported.map(
+    (n) => '<option value="' + esc(n.name) + '">').join("");
+  // Цели команд — узлы на прошивке blimpnet (в т.ч. «по эфиру»).
+  $("nc-target").innerHTML = nodesCache.filter((n) => n.node_id != null).map(
+    (n) => '<option value="' + esc(n.name) + '">' + esc(n.name) +
+           (n.port ? "" : " (эфир)") + "</option>").join("");
+}
+
+function pickNodeCmd(name) {
+  $("nc-target").value = name;
+  $("nc-cmd").focus();
+}
+
+async function runNodeCmd() {
+  const target = $("nc-target").value;
+  const command = $("nc-cmd").value.trim();
+  const out = $("nc-out");
+  out.style.display = "block";
+  if (!target || !command) {
+    out.textContent = "выберите узел и введите команду";
+    return;
+  }
+  out.textContent = "выполняю...";
+  try {
+    const r = await api("/api/nodecmd", {target: target, command: command});
+    out.textContent = (r.lines || []).join("\n") || "(пусто)";
+  } catch (e) {
+    out.textContent = "ошибка: " + e.message;
+  }
+}
+
+async function refreshNodes() {
+  const btn = $("btn-refresh");
+  btn.disabled = true;
+  const log = $("dash-log");
+  log.textContent = "—";
+  try {
+    const { job } = await api("/api/nodes/refresh", {});
+    await watchJob(job, log, async () => { await loadNodes(); });
+  } catch (e) {
+    logLine(log, "ошибка: " + e.message);
+  }
+  btn.disabled = false;
+}
+
+// ---------------------------------------------------------------- работы (jobs)
+
+async function watchJob(jobId, logEl, onDone) {
+  let after = 0;
+  for (;;) {
+    const st = await api("/api/jobs/" + encodeURIComponent(jobId) + "?after=" + after);
+    (st.log || []).forEach((line) => logLine(logEl, line));
+    after = st.after;
+    if (st.status !== "running") {
+      if (st.status === "error" && st.result && st.result.error)
+        logLine(logEl, "! " + st.result.error);
+      if (onDone) await onDone(st.result || {}, st.status);
+      return st;
+    }
+    await new Promise((r) => setTimeout(r, 300));
+  }
+}
+
+// ---------------------------------------------------------------- узел (форма)
+
+let paramSpecs = null;
+
+async function loadParams() {
+  if (paramSpecs) return paramSpecs;
+  const data = await api("/api/params");
+  paramSpecs = data.params;
+  return paramSpecs;
+}
+
+function fieldHtml(spec, value) {
+  const id = "f-" + spec.key;
+  let input;
+  const hint = spec.mav_name ? spec.mav_name + " · " : "";
+  const range = spec.encoding === "string"
+    ? "len " + spec.min + ".." + spec.max
+    : spec.min + ".." + spec.max;
+  if (spec.options) {
+    const cur = (value ?? spec.default);
+    input = '<select id="' + id + '" data-key="' + spec.key + '">' +
+      spec.options.map((o) =>
+        '<option value="' + o.value + '"' +
+        (Number(cur) === o.value ? " selected" : "") + ">" +
+        o.value + " — " + esc(o.name) + "</option>").join("") + "</select>";
+  } else if (spec.secret) {
+    input = '<input id="' + id + '" data-key="' + spec.key +
+      '" type="password" value="" placeholder="скрыто — оставить пусто, чтобы не менять" autocomplete="off">';
+  } else if (spec.encoding === "string") {
+    input = '<input id="' + id + '" data-key="' + spec.key +
+      '" value="' + esc(value ?? spec.default ?? "") + '">';
+  } else {
+    input = '<input id="' + id + '" data-key="' + spec.key +
+      '" type="number" min="' + spec.min + '" max="' + spec.max +
+      '" value="' + esc(value ?? spec.default ?? "") + '">';
+  }
+  return '<div class="field"><label for="' + id + '" title="' +
+    esc(spec.key + " (" + spec.encoding + ")") + '">' + esc(spec.key) + "</label>" +
+    input + '<div class="hint">' + esc(hint + range) + "</div></div>";
+}
+
+async function loadNodeDetail() {
+  const target = $("node-select").value;
+  if (!target) return;
+  const [specs, detail] = await Promise.all([loadParams(),
+    api("/api/node?target=" + encodeURIComponent(target))]);
+  const node = detail.node;
+  $("node-meta").innerHTML =
+    "<b>" + esc(node.name) + "</b> (" + esc(node.port) + ") · " +
+    esc(node.chip || "чип не определён") +
+    (node.mac ? " · MAC " + esc(node.mac) : "") +
+    (node.firmware ? " · прошивка " + esc(node.firmware) : "") +
+    (node.errors && node.errors.length
+      ? ' · <span class="bad">' + esc(node.errors.join("; ")) + "</span>" : "");
+  const groups = {};
+  specs.forEach((s) => { (groups[s.group] = groups[s.group] || []).push(s); });
+  const settings = node.settings || {};
+  $("settings-form").innerHTML = Object.entries(groups).map(([group, list]) =>
+    '<fieldset class="groupbox"><legend>' + esc(group) + "</legend>" +
+    '<div class="grid">' +
+    list.map((s) => fieldHtml(s, settings[s.key])).join("") +
+    "</div></fieldset>").join("");
+}
+
+function collectForm() {
+  const out = {};
+  document.querySelectorAll("#settings-form [data-key]").forEach((el) => {
+    const spec = paramSpecs.find((s) => s.key === el.dataset.key);
+    if (spec && spec.secret && el.value === "") return; // не менять
+    out[el.dataset.key] = el.value;
+  });
+  return out;
+}
+
+function openNode(name) {
+  switchTab("node");
+  $("node-select").value = name;
+  loadNodeDetail();
+}
+
+async function runFlash() {
+  const target = $("node-select").value;
+  if (!target) return;
+  const log = $("node-log");
+  log.textContent = "—";
+  $("btn-flash").disabled = $("btn-provision").disabled = true;
+  try {
+    const { job } = await api("/api/jobs", {
+      kind: "flash", target, fw: $("flash-fw").value,
+      provision: $("flash-provision").checked,
+    });
+    await watchJob(job, log);
+  } catch (e) { logLine(log, "ошибка: " + e.message); }
+  $("btn-flash").disabled = $("btn-provision").disabled = false;
+}
+
+async function runProvision() {
+  const target = $("node-select").value;
+  if (!target) return;
+  const log = $("node-log");
+  log.textContent = "—";
+  $("btn-flash").disabled = $("btn-provision").disabled = true;
+  try {
+    const { job } = await api("/api/jobs", {
+      kind: "provision", target, settings: collectForm(),
+    });
+    await watchJob(job, log);
+  } catch (e) { logLine(log, "ошибка: " + e.message); }
+  $("btn-flash").disabled = $("btn-provision").disabled = false;
+}
+
+// ---------------------------------------------------------------- монитор
+
+let monTimer = null;
+
+async function startMonitor() {
+  const target = $("monitor-select").value;
+  if (!target) return;
+  try {
+    await api("/api/monitor/start", { target });
+  } catch (e) {
+    $("mon-state").textContent = "ошибка: " + e.message;
+    return;
+  }
+  $("mon-state").textContent = "снимаю трафик с " + target + "…";
+  if (monTimer) clearInterval(monTimer);
+  monTimer = setInterval(pollMonitor, 1000);
+  pollMonitor();
+}
+
+async function stopMonitor() {
+  try { await api("/api/monitor/stop", {}); } catch (e) { /* уже остановлен */ }
+  if (monTimer) { clearInterval(monTimer); monTimer = null; }
+  $("mon-state").textContent = "монитор остановлен";
+}
+
+async function pollMonitor() {
+  try { renderMonitor(await api("/api/monitor/state")); }
+  catch (e) { $("mon-state").textContent = "ошибка: " + e.message; }
+}
+
+function fmtVals(values) {
+  return Object.entries(values).map(([k, v]) => {
+    const num = typeof v === "number" ? v : NaN;
+    const shown = Number.isFinite(num)
+      ? (Number.isInteger(num) ? String(num) : num.toFixed(2))
+      : String(v);
+    return '<span class="muted">' + esc(k) + "</span>=" + esc(shown);
+  }).join("  ");
+}
+
+function renderMonitor(st) {
+  if (!st) return;
+  $("mon-state").innerHTML = st.running
+    ? '<span class="ok">● идёт съём</span> — ' + esc(st.target || "")
+    : '<span class="muted">монитор не запущен</span>' +
+      (st.error ? ' <span class="bad">' + esc(st.error) + "</span>" : "");
+  $("mon-cards").innerHTML = [
+    ["байт всего", st.bytes_total], ["Б/с", st.bytes_per_sec],
+    ["MAVLink кадров", Object.values(st.mav_frames || {}).reduce((a, b) => a + b, 0)],
+    ["CRSF фреймов", Object.values(st.crsf_frames || {}).reduce((a, b) => a + b, 0)],
+    ["ошибок CRC", (st.mav_bad_crc || 0) + (st.crsf_bad_crc || 0)],
+    ["секунд", st.elapsed],
+  ].map(([k, v]) =>
+    '<div class="statcard"><div class="v">' + esc(v ?? "—") +
+    '</div><div class="k">' + esc(k) + "</div></div>").join("");
+
+  const mavRows = Object.entries(st.mav_frames || {});
+  document.querySelector("#mon-mav tbody").innerHTML = mavRows.length
+    ? mavRows.map(([k, v]) => "<tr><td>" + esc(k) + "</td><td>" + v + "</td></tr>").join("")
+    : '<tr><td class="muted">кадров нет</td></tr>';
+  const crsfRows = Object.entries(st.crsf_frames || {});
+  document.querySelector("#mon-crsf tbody").innerHTML = crsfRows.length
+    ? crsfRows.map(([k, v]) => "<tr><td>" + esc(k) + "</td><td>" + v + "</td></tr>").join("")
+    : '<tr><td class="muted">фреймов нет</td></tr>';
+
+  const ls = st.link_stats;
+  $("mon-link").innerHTML = ls
+    ? "LQ <b>" + esc(ls.uplink_lq) + "</b>% · RSSI " + esc(ls.uplink_rssi1) + "/" +
+      esc(ls.uplink_rssi2) + " dBm · SNR " + esc(ls.uplink_snr) +
+      " dB · ant " + esc(ls.active_antenna) + " · rf_mode " + esc(ls.rf_mode)
+    : '<span class="muted">кадров Link Statistics нет</span>';
+
+  const telRows = Object.entries(st.telemetry || {});
+  document.querySelector("#mon-telemetry tbody").innerHTML = telRows.length
+    ? telRows.map(([name, vals]) =>
+        "<tr><td><b>" + esc(name) + "</b></td><td>" + fmtVals(vals) + "</td></tr>").join("")
+    : '<tr><td class="muted" colspan="2">телеметрии ещё нет</td></tr>';
+}
+
+// ---------------------------------------------------------------- link test
+
+async function runLinkTest() {
+  const log = $("lt-log");
+  log.textContent = "—";
+  $("lt-result").innerHTML = '<span class="muted">выполняется…</span>';
+  $("btn-lt").disabled = true;
+  try {
+    const { job } = await api("/api/jobs", {
+      kind: "link-test", a: $("lt-a").value, b: $("lt-b").value,
+      frames: Number($("lt-frames").value), gap_ms: Number($("lt-gap").value),
+    });
+    const st = await watchJob(job, log);
+    renderLinkResult(st.result || {});
+  } catch (e) {
+    logLine(log, "ошибка: " + e.message);
+    $("lt-result").innerHTML = '<span class="bad">' + esc(e.message) + "</span>";
+  }
+  $("btn-lt").disabled = false;
+}
+
+function renderLinkResult(result) {
+  if (!result.directions) {
+    $("lt-result").innerHTML = '<span class="muted">нет результата</span>';
+    return;
+  }
+  const rows = result.directions.map((d) =>
+    "<tr><td><b>" + esc(d.direction) + "</b></td><td>" + d.sent + "</td><td>" +
+    d.received + "</td><td>" + d.lost + "</td><td>" +
+    (d.delivery * 100).toFixed(1) + "%</td><td>" +
+    [d.min_ms, d.avg_ms, d.max_ms].map(
+      (x) => x == null ? "—" : x.toFixed(1)).join(" / ") + " мс</td></tr>").join("");
+  const verdict = result.passed
+    ? '<span class="ok"><b>PASS</b></span>'
+    : '<span class="bad"><b>FAIL</b></span>';
+  $("lt-result").innerHTML =
+    "<table><thead><tr><th>Направление</th><th>Отправлено</th><th>Доставлено</th>" +
+    "<th>Потеряно</th><th>Доставка</th><th>Задержка min/avg/max</th></tr></thead>" +
+    "<tbody>" + rows + "</tbody></table>" +
+    "<p>Вердикт: " + verdict + " <span class='muted'>(порог: доставка ≥ " +
+    (result.min_delivery * 100).toFixed(0) + "%, задержка ≤ " +
+    result.max_latency_ms + " мс)</span></p>";
+}
+
+// ---------------------------------------------------------------- карта флота
+
+let fleetTimer = null;
+let fleetCfgLoaded = false;
+let fleetCache = null;    // последний снимок карты (перерисовка оверлея миссии)
+let fleetViewCur = null;  // трансформ карты: клик (SVG) -> метры
+const FLEET_COLORS = ["#4db2ff", "#c792ea", "#f78c6c", "#7fdbca", "#e0b64c"];
+
+async function loadFleet() {
+  try {
+    const f = await api("/api/fleet");
+    fleetCache = f;
+    renderFleet(f);
+    fillMissionTargets(f.vehicles || []);
+  } catch (e) {
+    $("fleet-note").textContent = "ошибка: " + e.message;
+  }
+}
+
+// Границы вида: явный зал либо авто по содержимому (с запасом, минимум 4 м)
+function fleetView(f) {
+  let x0, x1, y0, y1;
+  if (f.hall) {
+    x0 = f.hall.x_min; x1 = f.hall.x_max;
+    y0 = f.hall.y_min; y1 = f.hall.y_max;
+  } else {
+    const pts = [];
+    (f.anchors || []).forEach((a) => pts.push([a.x, a.y]));
+    (f.vehicles || []).forEach(
+      (v) => (v.track || []).forEach((p) => pts.push([p.x, p.y])));
+    if (!pts.length) { x0 = 0; x1 = 10; y0 = 0; y1 = 10; }
+    else {
+      x0 = Math.min(...pts.map((p) => p[0])); x1 = Math.max(...pts.map((p) => p[0]));
+      y0 = Math.min(...pts.map((p) => p[1])); y1 = Math.max(...pts.map((p) => p[1]));
+    }
+    const mx = Math.max((x1 - x0) * 0.1, 1), my = Math.max((y1 - y0) * 0.1, 1);
+    x0 -= mx; x1 += mx; y0 -= my; y1 += my;
+    if (x1 - x0 < 4) { const c = (x0 + x1) / 2; x0 = c - 2; x1 = c + 2; }
+    if (y1 - y0 < 4) { const c = (y0 + y1) / 2; y0 = c - 2; y1 = c + 2; }
+  }
+  const W = 1000, H = 640, pad = 42;
+  const s = Math.min((W - 2 * pad) / (x1 - x0), (H - 2 * pad) / (y1 - y0));
+  const cx = (x0 + x1) / 2, cy = (y0 + y1) / 2;
+  return {
+    x0, x1, y0, y1, s, W, H,
+    toX: (x) => W / 2 + (x - cx) * s,
+    toY: (y) => H / 2 - (y - cy) * s,
+    fromX: (px) => cx + (px - W / 2) / s,
+    fromY: (py) => cy - (py - H / 2) / s,
+  };
+}
+
+function gridStep(span) {
+  for (const step of [0.5, 1, 2, 5, 10, 20, 50, 100]) {
+    if (span / step <= 24) return step;
+  }
+  return 200;
+}
+
+function renderFleet(f) {
+  const v = fleetView(f);
+  fleetViewCur = v;
+  const parts = [];
+  const stroke = (x1, y1, x2, y2, color) =>
+    parts.push('<line x1="' + x1 + '" y1="' + y1 + '" x2="' + x2 +
+               '" y2="' + y2 + '" stroke="' + color + '" stroke-width="1"/>');
+  parts.push('<rect x="0" y="0" width="' + v.W + '" height="' + v.H +
+             '" fill="#0d1117"/>');
+
+  // сетка в метрах + подписи осей
+  const step = gridStep(Math.max(v.x1 - v.x0, v.y1 - v.y0));
+  for (let x = Math.ceil(v.x0 / step) * step; x <= v.x1; x += step) {
+    stroke(v.toX(x), 0, v.toX(x), v.H, "#2d3846");
+    parts.push('<text x="' + (v.toX(x) + 3) + '" y="' + (v.H - 8) +
+               '" fill="#8fa1b3" font-size="11">' + x + "</text>");
+  }
+  for (let y = Math.ceil(v.y0 / step) * step; y <= v.y1; y += step) {
+    stroke(0, v.toY(y), v.W, v.toY(y), "#2d3846");
+    parts.push('<text x="6" y="' + (v.toY(y) - 3) +
+               '" fill="#8fa1b3" font-size="11">' + y + "</text>");
+  }
+  parts.push('<text x="' + (v.W - 64) + '" y="' + (v.H - 8) +
+             '" fill="#8fa1b3" font-size="12">x, м →</text>');
+  parts.push('<text x="6" y="18" fill="#8fa1b3" font-size="12">↑ y, м</text>');
+  $("fleet-scale").textContent = "координаты: метры (x/y — плоскость зала), сетка " +
+    step + " м";
+
+  // границы зала (если заданы)
+  if (f.hall) {
+    parts.push('<rect x="' + v.toX(f.hall.x_min) + '" y="' + v.toY(f.hall.y_max) +
+               '" width="' + ((f.hall.x_max - f.hall.x_min) * v.s) +
+               '" height="' + ((f.hall.y_max - f.hall.y_min) * v.s) +
+               '" fill="none" stroke="#4db2ff" stroke-dasharray="6 4" stroke-width="2"/>');
+  }
+
+  // якоря UWB (ромб + подпись)
+  (f.anchors || []).forEach((a) => {
+    const x = v.toX(a.x), y = v.toY(a.y);
+    parts.push('<path d="M' + x + " " + (y - 10) + "L" + (x + 10) + " " + y +
+               "L" + x + " " + (y + 10) + "L" + (x - 10) + " " + y + 'Z"' +
+               ' fill="#4db2ff" stroke="#0d1117" stroke-width="1"' +
+               '><title>якорь ' + esc(a.id) + " (" + a.x + ", " + a.y +
+               ", " + a.z + ") м</title></path>");
+    parts.push('<text x="' + (x + 12) + '" y="' + (y - 8) +
+               '" fill="#4db2ff" font-size="11">' + esc(a.id) + "</text>");
+  });
+
+  // точки миссии (клик по карте): пунктир + номера, текущая точка — ярче
+  const mm = missionOf($("mission-target").value);
+  if (mm && mm.points && mm.points.length) {
+    const pts = mm.points.map((p) => v.toX(p.x) + "," + v.toY(p.y));
+    if (pts.length > 1) {
+      parts.push('<polyline points="' + pts.join(" ") +
+                 '" fill="none" stroke="#e0b64c" stroke-dasharray="6 4" stroke-width="2"/>');
+    }
+    mm.points.forEach((p, i) => {
+      const x = v.toX(p.x), y = v.toY(p.y);
+      const active = mm.state === "executing" && mm.current === i;
+      parts.push('<circle cx="' + x + '" cy="' + y + '" r="' + (active ? 9 : 6) +
+                 '" fill="none" stroke="#e0b64c" stroke-width="2"/>');
+      parts.push('<text x="' + (x - 4) + '" y="' + (y + 4) +
+                 '" fill="#e0b64c" font-size="11">' + (i + 1) + "</text>");
+    });
+  }
+
+  // треки + аппараты
+  const vehicles = f.vehicles || [];
+  vehicles.forEach((veh, i) => {
+    const color = FLEET_COLORS[i % FLEET_COLORS.length];
+    const track = veh.track || [];
+    if (track.length > 1) {
+      parts.push('<polyline points="' +
+                 track.map((p) => v.toX(p.x) + "," + v.toY(p.y)).join(" ") +
+                 '" fill="none" stroke="' + color +
+                 '" stroke-width="2" stroke-opacity="0.75"/>');
+    }
+    if (veh.x == null) return;
+    const x = v.toX(veh.x), y = v.toY(veh.y);
+    const fill = veh.status === "alive" ? "#46c98a" : "#e0b64c";
+    parts.push('<circle cx="' + x + '" cy="' + y + '" r="7" fill="' + fill +
+               '" stroke="#0d1117" stroke-width="2"' +
+               '><title>' + esc(veh.name) + " (" + veh.x + ", " + veh.y +
+               ", " + veh.z + ") м</title></circle>");
+    const role = veh.role === "ACTIVE" ? " ACTIVE" :
+                 veh.role === "STANDBY" ? " STANDBY" : "";
+    parts.push('<text x="' + (x + 10) + '" y="' + (y + 4) + '" fill="' +
+               (veh.role === "ACTIVE" ? "#4db2ff" : "#dbe4ee") +
+               '" font-size="12" font-weight="' +
+               (veh.role === "ACTIVE" ? "600" : "400") + '">' +
+               esc(veh.name + role) + "</text>");
+  });
+  $("fleet-svg").innerHTML = parts.join("");
+
+  // таблица объектов: статус/роль/координаты/трек
+  $("fleet-empty").style.display = vehicles.length ? "none" : "block";
+  document.querySelector("#fleet-table tbody").innerHTML = vehicles.map((veh) =>
+    "<tr><td><b>" + esc(veh.name) + "</b></td>" +
+    "<td>" + (veh.status === "alive"
+      ? '<span class="pill up">жив</span>'
+      : '<span class="pill down">нет данных</span>') + "</td>" +
+    '<td><select onchange="setFleetRole(\'' + esc(veh.name) + "', this.value)\">" +
+      '<option value=""' + (veh.role ? "" : " selected") + ">— (нет данных)</option>" +
+      '<option value="ACTIVE"' + (veh.role === "ACTIVE" ? " selected" : "") +
+        ">ACTIVE</option>" +
+      '<option value="STANDBY"' + (veh.role === "STANDBY" ? " selected" : "") +
+        ">STANDBY</option></select></td>" +
+    "<td>" + esc(veh.x ?? "—") + "</td><td>" + esc(veh.y ?? "—") +
+    "</td><td>" + esc(veh.z ?? "—") + "</td>" +
+    "<td>" + esc(veh.age ?? "—") + "</td><td>" +
+    (veh.track || []).length + "</td></tr>").join("");
+
+  // поля конфигурации — заполняются один раз (не затирают ввод оператора)
+  if (!fleetCfgLoaded) {
+    $("fleet-anchors").value = JSON.stringify(f.anchors || []);
+    $("fleet-tlimit").value = f.track_limit;
+    if (f.hall) {
+      $("hall-xmin").value = f.hall.x_min;
+      $("hall-xmax").value = f.hall.x_max;
+      $("hall-ymin").value = f.hall.y_min;
+      $("hall-ymax").value = f.hall.y_max;
+    }
+    fleetCfgLoaded = true;
+  }
+}
+
+async function setFleetRole(name, role) {
+  try {
+    renderFleet(await api("/api/fleet/role", {target: name, role: role || null}));
+  } catch (e) {
+    $("fleet-note").textContent = "ошибка: " + e.message;
+  }
+}
+
+// ---------------------------------------------------------------- миссии (D3)
+
+let missionCache = [];        // миссии всех аппаратов (GET /api/mission)
+let missionRenderKey = "";    // список точек перерисовывается только при изменении
+
+function missionOf(target) {
+  return missionCache.find((m) => m.target === target) || null;
+}
+
+function missionReplace(mission) {
+  const i = missionCache.findIndex((m) => m.target === mission.target);
+  if (i < 0) missionCache.push(mission);
+  else missionCache[i] = mission;
+}
+
+const MISSION_STATES_RU = {
+  draft: "точки набраны (не залиты)", ready: "залита, ждёт «Выполнить»",
+  executing: "выполняется", completed: "выполнено", cancelled: "отменена",
+};
+
+function missionStatusText(m) {
+  if (!m) return "миссия не задана";
+  let text = MISSION_STATES_RU[m.state] || m.state;
+  if (m.state === "executing") text += " — точка " + (m.current + 1) + "/" + m.total;
+  if (m.state === "completed") text += " (" + m.total + "/" + m.total + " точек)";
+  return text;
+}
+
+async function loadMission() {
+  try {
+    const data = await api("/api/mission");
+    missionCache = data.missions || [];
+    renderMission();
+  } catch (e) {
+    $("mission-status").textContent = "ошибка: " + e.message;
+  }
+}
+
+function fillMissionTargets(vehicles) {
+  const sel = $("mission-target");
+  const prev = sel.value;
+  sel.innerHTML = (vehicles || []).map((veh) =>
+    '<option value="' + esc(veh.name) + '">' + esc(veh.name) + "</option>").join("");
+  if (prev) sel.value = prev;
+  if (!sel.value && vehicles && vehicles.length) sel.value = vehicles[0].name;
+}
+
+function onMissionTarget() {
+  missionRenderKey = "";
+  renderMission();
+}
+
+function renderMission() {
+  const target = $("mission-target").value;
+  const m = missionOf(target);
+  $("mission-status").textContent = missionStatusText(m);
+  const points = (m && m.points) || [];
+  const key = target + "|" + JSON.stringify(points) + "|" +
+    (m ? m.state + ":" + m.current : "");
+  if (key !== missionRenderKey) {
+    missionRenderKey = key;
+    document.querySelector("#mission-table tbody").innerHTML = points.map((p, i) => {
+      const active = m && m.state === "executing" && m.current === i;
+      return "<tr" + (active ? ' style="background:#22303f"' : "") + ">" +
+        "<td>" + (i + 1) + (active ? " ▶" : "") + "</td>" +
+        ["x", "y", "z"].map((k) =>
+          '<td><input type="number" step="0.1" size="6" value="' + p[k] +
+          '" onchange="missionEdit(' + i + ",'" + k + "', this.value)" +
+          '"></td>').join("") +
+        '<td><button class="act secondary" onclick="missionMove(' + i + ',-1)">↑</button> ' +
+        '<button class="act secondary" onclick="missionMove(' + i + ',1)">↓</button> ' +
+        '<button class="act secondary" onclick="missionDel(' + i + ')">✕</button></td></tr>';
+    }).join("");
+    $("mission-empty").style.display = points.length ? "none" : "block";
+    if (fleetCache) renderFleet(fleetCache);  // оверлей точек на карте
+  }
+}
+
+async function missionSetPoints(points) {
+  const target = $("mission-target").value;
+  if (!target) {
+    $("mission-status").textContent = "выберите аппарат для миссии";
+    return;
+  }
+  try {
+    const data = await api("/api/mission/points", {target: target, points: points});
+    missionReplace(data.mission);
+    renderMission();
+  } catch (e) {
+    $("mission-status").textContent = "ошибка: " + e.message;
+  }
+}
+
+function missionEdit(i, key, value) {
+  const m = missionOf($("mission-target").value);
+  const points = ((m && m.points) || []).map((p) => ({...p}));
+  points[i][key] = Number(value);
+  missionSetPoints(points);
+}
+
+function missionMove(i, dir) {
+  const m = missionOf($("mission-target").value);
+  const points = ((m && m.points) || []).map((p) => ({...p}));
+  const j = i + dir;
+  if (j < 0 || j >= points.length) return;
+  [points[i], points[j]] = [points[j], points[i]];
+  missionSetPoints(points);
+}
+
+function missionDel(i) {
+  const m = missionOf($("mission-target").value);
+  missionSetPoints(((m && m.points) || []).filter((_p, k) => k !== i));
+}
+
+function missionClear() {
+  missionSetPoints([]);
+}
+
+function onMapClick(e) {
+  if (!fleetViewCur) return;
+  const svg = $("fleet-svg");
+  const pt = svg.createSVGPoint();
+  pt.x = e.clientX;
+  pt.y = e.clientY;
+  const loc = pt.matrixTransform(svg.getScreenCTM().inverse());
+  const m = missionOf($("mission-target").value);
+  const points = ((m && m.points) || []).map((p) => ({...p}));
+  points.push({
+    x: Number(fleetViewCur.fromX(loc.x).toFixed(2)),
+    y: Number(fleetViewCur.fromY(loc.y).toFixed(2)),
+    z: Number($("mission-z").value || 0),
+  });
+  missionSetPoints(points);
+}
+
+async function missionUpload() {
+  const target = $("mission-target").value;
+  if (!target) return;
+  try {
+    missionReplace((await api("/api/mission/upload", {target: target})).mission);
+    renderMission();
+  } catch (e) { $("mission-status").textContent = "ошибка: " + e.message; }
+}
+
+async function missionStart() {
+  const target = $("mission-target").value;
+  if (!target) return;
+  try {
+    missionReplace((await api("/api/mission/start", {target: target})).mission);
+    renderMission();
+  } catch (e) { $("mission-status").textContent = "ошибка: " + e.message; }
+}
+
+async function missionCancel() {
+  const target = $("mission-target").value;
+  if (!target) return;
+  try {
+    missionReplace((await api("/api/mission/cancel", {target: target})).mission);
+    renderMission();
+  } catch (e) { $("mission-status").textContent = "ошибка: " + e.message; }
+}
+
+// ---------------------------------------------------------------- SysID + журнал событий (D4)
+
+let sysidsCache = [];
+let eventsAfter = 0;
+
+async function loadSysids() {
+  try {
+    const data = await api("/api/sysids");
+    sysidsCache = data.sysids || [];
+    $("sysid-empty").style.display = sysidsCache.length ? "none" : "block";
+    document.querySelector("#sysid-table tbody").innerHTML =
+      sysidsCache.map(sysidRow).join("");
+  } catch (e) {
+    $("sysid-empty").textContent = "ошибка: " + e.message;
+    $("sysid-empty").style.display = "block";
+  }
+}
+
+function sysidRow(s) {
+  const status = s.status === "alive"
+    ? '<span class="pill up">жив</span>'
+    : '<span class="pill down">нет данных</span>';
+  const roleOpts = ["", "ACTIVE", "STANDBY"].map((r) =>
+    '<option value="' + r + '"' + ((s.role || "") === r ? " selected" : "") +
+    ">" + (r || "— (нет данных)") + "</option>").join("");
+  const roleSel = s.name
+    ? '<select onchange="setSysidRole(' + s.sysid + ', this.value)">' + roleOpts + "</select>"
+    : '<span class="muted">привяжите аппарат</span>';
+  const data = Object.entries(s.last_data || {}).map(([msg, vals]) =>
+    "<div><b>" + esc(msg) + "</b> " + fmtVals(vals) + "</div>").join("") ||
+    '<span class="muted">—</span>';
+  return "<tr>" +
+    "<td><b>" + s.sysid + "</b></td>" +
+    '<td><input size="10" value="' + esc(s.name || "") +
+    '" placeholder="имя аппарата" onchange="bindSysid(' + s.sysid + ', this.value)"></td>' +
+    "<td>" + roleSel + "</td><td>" + status + "</td>" +
+    "<td>" + esc((s.sources || []).join(", ") || "—") + "</td>" +
+    "<td>" + data + "</td>" +
+    "<td>" + esc(s.age ?? "—") + "</td></tr>";
+}
+
+async function bindSysid(sysid, name) {
+  try {
+    await api("/api/sysids/bind", {sysid: sysid, name: name || null});
+    await loadSysids();
+  } catch (e) {
+    $("sysid-empty").textContent = "ошибка: " + e.message;
+    $("sysid-empty").style.display = "block";
+  }
+}
+
+async function setSysidRole(sysid, role) {
+  const entry = sysidsCache.find((s) => s.sysid === sysid);
+  if (!entry || !entry.name) return;
+  try {
+    // роль назначается существующим механизмом карты (D2, /api/fleet/role)
+    await api("/api/fleet/role", {target: entry.name, role: role || null});
+    await loadSysids();
+    await loadFleet();
+  } catch (e) {
+    $("sysid-empty").textContent = "ошибка: " + e.message;
+    $("sysid-empty").style.display = "block";
+  }
+}
+
+const EVENT_KINDS_RU = {
+  role: "роль", link: "связь", command: "команда", status: "статус",
+  mission: "миссия",
+};
+
+let eventsBusy = false;  // защита от параллельных цепочек чтения
+
+async function loadEvents() {
+  if (eventsBusy) return;
+  eventsBusy = true;
+  try {
+    const data = await api("/api/events?after=" + eventsAfter);
+    // Рестарт сервера: seq начинается с нуля, наш курсор чужой — сервер
+    // прислал reset и весь журнал одним ответом; вид/курсор — с нуля,
+    // без повторных запросов (одна ротация, петли невозможны).
+    if (data.reset) {
+      document.querySelector("#events-table tbody").innerHTML = "";
+      eventsAfter = 0;
+    }
+    const rows = (data.events || []).map((e) =>
+      "<tr><td class='muted'>" + esc(new Date(e.t * 1000).toLocaleTimeString()) +
+      "</td><td>" + esc(EVENT_KINDS_RU[e.kind] || e.kind) +
+      "</td><td>" + esc(e.target || "—") + "</td><td>" + esc(e.message) + "</td></tr>");
+    if (rows.length) {
+      const tbody = document.querySelector("#events-table tbody");
+      tbody.insertAdjacentHTML("beforeend", rows.join(""));
+      while (tbody.children.length > 500) tbody.removeChild(tbody.firstChild);
+    }
+    eventsAfter = data.after;
+    $("events-empty").style.display = eventsAfter ? "none" : "block";
+  } catch (e) {
+    $("events-empty").textContent = "ошибка: " + e.message;
+    $("events-empty").style.display = "block";
+  } finally {
+    eventsBusy = false;
+  }
+}
+
+async function applyFleetConfig() {
+  const msg = $("fleet-cfg-msg");
+  const num = (id) => {
+    const s = $(id).value.trim();
+    return s === "" ? null : Number(s);
+  };
+  const cfg = {};
+  const corners = [num("hall-xmin"), num("hall-xmax"),
+                   num("hall-ymin"), num("hall-ymax")];
+  if (corners.some((n) => n !== null)) {
+    if (corners.some((n) => n === null)) {
+      msg.textContent = "зал: заполните все четыре поля или оставьте пустыми (авто)";
+      return;
+    }
+    cfg.hall = {x_min: corners[0], x_max: corners[1],
+                y_min: corners[2], y_max: corners[3]};
+  }
+  const tlimit = num("fleet-tlimit");
+  if (tlimit !== null) cfg.track_limit = tlimit;
+  try {
+    cfg.anchors = JSON.parse($("fleet-anchors").value.trim() || "[]");
+  } catch (e) {
+    msg.textContent = "якоря: не JSON — " + e.message;
+    return;
+  }
+  try {
+    renderFleet(await api("/api/fleet/config", cfg));
+    msg.textContent = "применено";
+  } catch (e) {
+    msg.textContent = "ошибка: " + e.message;
+  }
+}
+
+// ---------------------------------------------------------------- консоль
+
+function consoleQuick(cmd) {
+  $("console-input").value = cmd;
+  runConsole();
+}
+
+async function runConsole() {
+  const input = $("console-input");
+  const cmd = input.value.trim();
+  if (!cmd) return;
+  const out = $("console-out");
+  out.textContent += "\n$ fleet " + cmd + "\n";
+  try {
+    const data = await api("/api/console/run", { argv: cmd });
+    out.textContent += data.output + (data.output.endsWith("\n") ? "" : "\n");
+    if (data.rc) out.textContent += "[код возврата " + data.rc + "]\n";
+  } catch (e) {
+    out.textContent += "ошибка: " + e.message + "\n";
+  }
+  out.scrollTop = out.scrollHeight;
+}
+
+// ---------------------------------------------------------------- старт
+
+(async function init() {
+  $("fleet-svg").addEventListener("click", onMapClick);
+  await loadStatus();
+  await loadNodes();
+  try { await loadNodeDetail(); } catch (e) { /* узлов пока нет */ }
+  loadFleet();
+  loadSysids();
+  loadEvents();
+  loadMission();
+})();
+</script>
+</body>
+</html>

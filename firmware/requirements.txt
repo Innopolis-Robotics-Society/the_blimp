@@ -1,0 +1,16 @@
+# Зависимости инструментов и тестов the_blimp/firmware.
+# Покрывает: scripts/ (генерация MAVLink), tools/ (стенд), tools/fleet/, tools/blimpnet/.
+# Установка: python3 -m venv .venv && .venv/bin/pip install -r firmware/requirements.txt
+# Тесты: .venv/bin/python -m pytest firmware/tools/blimpnet/tests firmware/tools/fleet/tests
+
+# Генерация и разбор MAVLink (диалекты, golden-векторы)
+pymavlink==2.4.49
+
+# Тесты tools (blimpnet + fleet)
+pytest==7.4.4
+
+# Прошивка ESP-узлов: esptool вызывается как CLI (tools/fleet/esptool_client.py)
+esptool==5.7.0
+
+# Последовательные порты стенда (tty/COM: bench.py, radio.py, fleet linktest)
+pyserial==3.5

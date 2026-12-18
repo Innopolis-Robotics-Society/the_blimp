@@ -1,0 +1,91 @@
+menu "Blimpnet node"
+
+    config BLIMP_DEFAULT_NODE_ID
+        hex "Node ID по умолчанию (см. docs/p2p-network.md)"
+        default 0x0011
+        help
+            0x0010 — ESP базы, 0x0011/0x0012 — ESP бортов. Фактический ID
+            переопределяется из NVS (консоль: id <n> + save).
+
+    config BLIMP_DEFAULT_ROLE
+        int "Роль по умолчанию: 0 = база/земля, 1 = борт (air)"
+        range 0 1
+        default 0
+
+    config BLIMP_ESPNOW_CHANNEL
+        int "Wi-Fi канал ESP-NOW (1..13)"
+        range 1 13
+        default 1
+        help
+            Стартовый канал; при включённом авто-режиме сеть сама выбирает
+            тихий канал и переключается (см. channel_mgr.hpp).
+
+    config BLIMP_CHANNEL_AUTO
+        bool "Авто-выбор тихого канала сетью"
+        default n
+        help
+            По умолчанию выключено (не мешает). Включается командой консоли
+            `chan auto on` (сохраняется в NVS). При включении сеть сама
+            промеряет эфир и переключается целиком (все узлы синхронно);
+            узел без соседей ищет сеть, прыгая по каналам.
+
+    config BLIMP_FW_VER
+        int "Версия прошивки (в HELLO)"
+        range 0 255
+        default 1
+
+    config BLIMP_HELLO_PERIOD_MS
+        int "Период HELLO-маяка, мс"
+        range 50 60000
+        default 200
+        help
+            Период должен быть заметно меньше таймаута протухания соседа
+            (BLIMP_NEIGHBOR_TIMEOUT_MS): иначе сосед будет «теряться» дольше.
+
+    config BLIMP_NEIGHBOR_TIMEOUT_MS
+        int "Протухание соседа без HELLO, мс"
+        range 100 60000
+        default 400
+        help
+            Требование стенда: потеря соседа детектируется не более чем за
+            500 мс. Типичный запас — 2-3 периода HELLO.
+
+    config BLIMP_UART_ENABLE
+        bool "UART-транспорт (связь с FC)"
+        default y
+
+    config BLIMP_UART_TX_PIN
+        int "UART TX (GPIO)"
+        default 17
+
+    config BLIMP_UART_RX_PIN
+        int "UART RX (GPIO)"
+        default 18
+
+    config BLIMP_UART_BAUD
+        int "UART baud"
+        default 115200
+        help
+            Должен совпадать с BLIMP_ESP_UART_BAUD прошивки FC
+            (src/blimp_config.h). Дефолт 115200 выбран по стенду:
+            при 921600 бит-банг DShot гасит прерывания и приём FC теряет
+            25-70% кадров (см. handoff-uart-fc-esp-2026-12-12).
+            Фактический бод переопределяется из NVS (консоль: uart ... + save).
+
+    config BLIMP_LED_GPIO
+        int "Обычный GPIO-светодиод (GPIO; -1 = нет)"
+        default 2
+
+    config BLIMP_LED_WS2812_GPIO
+        int "WS2812-RGB светодиод (GPIO; -1 = нет)"
+        default 48
+        help
+            На многих ESP32-S3-дэвкитах стоит WS2812-RGB (часто GPIO48) —
+            он управляется протоколом, обычный GPIO-вывод его не зажигает.
+            Можно включить оба канала: заживёт тот, который есть на плате.
+
+    config BLIMP_LED_ACTIVE_LOW
+        bool "Обычный светодиод active-low (инверсная логика)"
+        default n
+
+endmenu

@@ -1,0 +1,13 @@
+# Пример реестра узлов: скопируйте в nodes.csv и подправьте под свои порты.
+# Разрешение узла: fleet <cmd> <имя> — имя ищется здесь; путь /dev/... и URL проходят напрямую.
+# Без nodes.csv команды --all работают по всем найденным serial-портам.
+# Колонки: name,port,busid,host
+#   port — serial (/dev/ttyACM0) либо serial-over-IP (rfc2217://хост:порт —
+#          прошивка по сети через esp_rfc2217_server, см. backlog/fleet-ota.md);
+#   busid — usbipd busid (для doctor);
+#   host — адрес HTTP API узла в сети (Wi-Fi режим): fleet reboot/ota/provision.
+name,port,busid,host
+gnd,/dev/ttyACM0,1-7,
+air1,/dev/ttyACM1,1-8,
+air2,/dev/ttyACM2,1-9,
+#air5,rfc2217://192.168.0.10:4001,,192.168.0.21

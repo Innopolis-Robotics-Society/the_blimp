@@ -1,0 +1,28 @@
+# Build artifacts
+build/
+build-fw/
+cmake-build-*/
+third_party/
+*.o
+*.d
+*.elf
+*.bin
+*.hex
+# Бинарные golden-фикстуры тестов — в git (иначе pytest падает в CI)
+!tools/fleet/tests/fixtures/*.bin
+*.map
+*.lst
+*.list
+
+# IDE / editor
+.vscode/
+.idea/
+*.swp
+*~
+
+# Python (tools, генераторы)
+__pycache__/
+.venv/
+
+# Логи стенда (бэкапы конфигов — не коммитим)
+tools/logs/
