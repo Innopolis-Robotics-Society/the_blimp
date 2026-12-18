@@ -1,0 +1,115 @@
+# ArduMotorBlimp — six-motor airship on MicoAir743v2-AIO-35A.
+# Load in MAVProxy: param load <this file>; then reboot.
+# NOT included on purpose: compass/UWB settings (see README.md) and anything
+# you have calibrated (accel, RC).
+#
+# Motor layout, viewed from above with the nose forward:
+#   M1 front-left, M2 front-right, M3 rear-left, M4 rear-right: vertical,
+#      integrated ESCs (outputs 1-4, DShot300 3D), positive = thrust UP
+#   M5 left, M6 right: horizontal, external AM32 ESCs on pads M5/M6
+#      (plain PWM 1000/1500/2000, bidirectional), positive = thrust FORWARD
+
+# --- RC / ELRS on UART6 ---
+# RC1 roll, RC2 vertical thrust (right stick up/down), RC3 forward thrust,
+# RC4 yaw rate.  If the right stick works upside down, set RC2_REVERSED 1.
+SERIAL6_PROTOCOL 23
+SERIAL6_OPTIONS 0
+RC_PROTOCOLS 512
+RC_OPTIONS 8224
+RC_FS_TIMEOUT 1.0
+RCMAP_ROLL 1
+RCMAP_PITCH 2
+RCMAP_THROTTLE 3
+RCMAP_YAW 4
+RC5_OPTION 153
+RC6_OPTION 31
+EK3_SRC1_YAW 0
+BATT_AMP_PERVLT 14.14
+
+# --- M1-M4: DShot300 to the integrated ESCs, reversible (3D) mode ---
+SERVO_BLH_MASK 15
+SERVO_BLH_OTYPE 5
+SERVO_BLH_3DMASK 15
+SERVO_DSHOT_ESC 2
+SERVO_BLH_BDMASK 0
+# Measure after mounting (stick up, look from ABOVE): the diagonal pairs must
+# match, M1+M4 one way and M2+M3 the other, so their yaw reaction torques
+# cancel.  Add the bit of every vertical motor spinning the wrong way:
+# M1=1, M2=2, M3=4, M4=8.  Then check props: every vertical prop blows DOWN
+# on stick up.
+SERVO_BLH_RVMASK 0
+SERVO1_FUNCTION 33
+SERVO2_FUNCTION 34
+SERVO3_FUNCTION 35
+SERVO4_FUNCTION 36
+
+# --- M5-M6: external AM32 ESCs, plain PWM (not in SERVO_BLH_MASK) ---
+# Configure both ESCs as bidirectional in the AM32 configurator.  M5 and M6
+# must spin in opposite directions; swap two motor wires (or set the ESC's
+# reverse option) to fix one.  Both props blow toward the tail on stick up.
+SERVO5_FUNCTION 37
+SERVO6_FUNCTION 38
+SERVO5_MIN 1000
+SERVO5_TRIM 1500
+SERVO5_MAX 2000
+SERVO6_MIN 1000
+SERVO6_TRIM 1500
+SERVO6_MAX 2000
+
+# --- Mixer: columns FWD, UP, RLL, PIT, YAW (firmware defaults, listed so a
+#     re-flash never inherits another layout) ---
+MIX_M1_FWD 0
+MIX_M1_UP 1
+MIX_M1_RLL 1
+MIX_M1_PIT 1
+MIX_M1_YAW 0
+MIX_M2_FWD 0
+MIX_M2_UP 1
+MIX_M2_RLL -1
+MIX_M2_PIT 1
+MIX_M2_YAW 0
+MIX_M3_FWD 0
+MIX_M3_UP 1
+MIX_M3_RLL 1
+MIX_M3_PIT -1
+MIX_M3_YAW 0
+MIX_M4_FWD 0
+MIX_M4_UP 1
+MIX_M4_RLL -1
+MIX_M4_PIT -1
+MIX_M4_YAW 0
+MIX_M5_FWD 1
+MIX_M5_UP 0
+MIX_M5_RLL 0
+MIX_M5_PIT 0
+MIX_M5_YAW 1
+MIX_M6_FWD 1
+MIX_M6_UP 0
+MIX_M6_RLL 0
+MIX_M6_PIT 0
+MIX_M6_YAW -1
+
+# --- Attitude control at firmware defaults (restores values zeroed on the bench) ---
+ATC_ANG_RLL_P 2.5
+ATC_ANG_PIT_P 2.5
+ATC_ANG_YAW_P 2.0
+ATC_RAT_RLL_I 0.05
+ATC_RAT_PIT_I 0.05
+ATC_RAT_YAW_I 0.05
+
+# --- Conservative manual limits for first tethered runs ---
+MAN_FWD_MAX 0.10
+MAN_UP_MAX 0.30
+MAN_RLL_MAX 15
+MAN_YAW_RATE 30
+
+ARMING_SKIPCHK 0
+
+# --- Board mounting: arrow points down-left (toward the tail-left corner), labels up => Yaw225 ---
+AHRS_ORIENTATION 5
+
+# --- Motor output deadband (fraction of full thrust snapped to exact neutral) ---
+MIX_DEADBAND 0.02
+
+# --- Hard motor output cap for tethered/first flights (1.0 = no cap) ---
+MIX_OUT_MAX 0.5
